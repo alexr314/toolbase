@@ -3175,11 +3175,15 @@ def load_toolkit_yaml(toolkit_path: Path) -> dict:
         return yaml.safe_load(f)
 
 
-def detect_environment_type(toolkit_path: Path, config: dict) -> tuple:
+def detect_environment_type(
+    toolkit_path: Path, config: dict, *, container: bool = False,
+) -> tuple:
     """
     Detect the appropriate environment type for a toolkit.
 
     Implements auto-detection logic:
+    - environment.type: container, or ``container`` requested for a
+      toolkit whose manifest offers an image → container
     - Explicit docker_required: true → docker
     - Has Dockerfile → docker
     - Different Python version + conda available → conda
@@ -3198,13 +3202,21 @@ def detect_environment_type(toolkit_path: Path, config: dict) -> tuple:
     """
     env_config = config.get('environment', {})
 
-    # 0. Explicit container environment (``environment: {type: container,
-    #    image: ...}``). Only this explicit form selects it; the implicit
-    #    Dockerfile / docker_required rules below keep their refusal so an
-    #    existing toolkit never changes behaviour. The Python version comes
-    #    from probing the image at install.
-    from .envs.container import is_container_env
-    if is_container_env(env_config):
+    # 0. Container environment: the manifest makes its image the
+    #    environment (``type: container``), or offers one and the caller
+    #    asked for it (``tb install --container``). Only these explicit
+    #    forms select it; the implicit Dockerfile / docker_required rules
+    #    below keep their refusal so an existing toolkit never changes
+    #    behaviour. The Python version comes from probing the image.
+    from .envs.container import offers_container, requires_container
+    if requires_container(env_config):
+        return ('container', '?')
+    if container:
+        if not offers_container(env_config):
+            raise click.UsageError(
+                f"{config.get('name', 'this toolkit')} does not offer a "
+                "container image (no environment.container in toolkit.yaml)."
+            )
         return ('container', '?')
 
     # 1. Explicit docker requirement
@@ -3713,6 +3725,7 @@ def _install_from_path(
     mode: str,
     requested_bundles: Optional[List[str]] = None,
     rebuild: bool = False,
+    container: bool = False,
     image: Optional[str] = None,
 ) -> Optional[str]:
     """Install a toolkit from a local source directory.
@@ -3800,7 +3813,11 @@ def _install_from_path(
 
     # Detect env type up front (refuse docker before doing work).
     try:
-        env_type, python_version = detect_environment_type(source_path, config)
+        env_type, python_version = detect_environment_type(
+            source_path, config, container=container or bool(image),
+        )
+    except click.UsageError:
+        raise
     except Exception as e:
         console.print(f"[red]✗ Environment detection error: {e}[/red]")
         sys.exit(1)
@@ -3810,11 +3827,6 @@ def _install_from_path(
             "supported.[/red]"
         )
         sys.exit(1)
-    if image and env_type != "container":
-        raise click.UsageError(
-            f"--image applies only to container toolkits; {name} installs "
-            f"into a {env_type} environment."
-        )
 
     # Decide additive vs destructive vs fresh.
     from .envs.cache import (
@@ -4585,16 +4597,23 @@ def _install_from_tarball(ctx, path: Path, *, version,
     ),
 )
 @click.option(
+    '--container', 'container', is_flag=True, default=False,
+    help=(
+        "Install into the container image the toolkit offers "
+        "(environment.container in its toolkit.yaml) instead of a venv."
+    ),
+)
+@click.option(
     '--image', 'image', default=None, metavar='REF',
     help=(
-        "Container toolkits only: install this image instead of the one "
-        "the toolkit declares (e.g. a locally built variant of it). It is "
+        "Install into this image instead of the one the toolkit offers "
+        "(e.g. a locally built variant of it); implies --container. It is "
         "pulled, checked and pinned the same way."
     ),
 )
 @_interactive_options
 @click.pass_context
-def install(ctx, name, version, editable, no_skills, activate_after, bundle_flags, rebuild, image, yes, no_, no_input):
+def install(ctx, name, version, editable, no_skills, activate_after, bundle_flags, rebuild, container, image, yes, no_, no_input):
     """
     Install a toolkit — from the registry or a local source directory.
 
@@ -4718,6 +4737,7 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
             mode=mode,
             requested_bundles=requested_bundles,
             rebuild=rebuild,
+            container=container,
             image=image,
         )
         if activate_after and installed_name:
@@ -4918,7 +4938,9 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
 
     try:
         toolkit_config = load_toolkit_yaml(toolkit_dir)
-        env_type, python_version = detect_environment_type(toolkit_dir, toolkit_config)
+        env_type, python_version = detect_environment_type(
+            toolkit_dir, toolkit_config, container=container or bool(image),
+        )
 
         console.print(f"[green]✓ Environment: {env_type} (Python {python_version})[/green]")
 
@@ -4977,13 +4999,6 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
     except Exception as e:
         console.print(f"[red]✗ Environment detection error: {e}[/red]")
         sys.exit(1)
-
-    if image and env_type != 'container':
-        shutil.rmtree(toolkit_dir, ignore_errors=True)
-        raise click.UsageError(
-            f"--image applies only to container toolkits; {name} installs "
-            f"into a {env_type} environment."
-        )
 
     # Step 6: Refuse Docker mode (Phase 3B) before doing any work
     if env_type == 'docker':

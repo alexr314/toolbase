@@ -10,13 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- **Container environments.** A toolkit can declare an image as its environment:
+- **Container environments.** A toolkit can offer an image to run in:
 
   ```yaml
   environment:
-    type: container
-    image: ghcr.io/owner/mytoolkit-env:1.0.0
+    container:
+      image: ghcr.io/owner/mytoolkit-env:1.0.0
+    # type: container   # install in the image by default
   ```
+
+  With only the `container:` block the image is an option — `tb install` builds a venv as before and `tb install --container` installs into the image — so one toolkit serves users with their own installs and users without. `type: container` makes the image the only way the toolkit installs.
 
   `tb install` pulls it, checks it can host a toolkit (Python 3.12+ with `orchestral-ai` and `mcp`), and pins what it pulled — the repository digest under Docker/Podman, a `.sif` in the cache slot under Apptainer. `tb serve` runs the unchanged toolkit host inside it over the same stdio wire, so loadouts, bundles, namespacing and restarts work as for a venv toolkit.
 
@@ -26,11 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
   `tb status` reports a container toolkit whose runtime or `.sif` is missing. `tb clean` never removes one for that reason — on a cluster a missing runtime is usually an unloaded module.
 
-  Only the explicit `type: container` selects this; a bare `Dockerfile` or `docker_required` keeps its install-time refusal.
+  Only the explicit forms select a container; a bare `Dockerfile` or `docker_required` keeps its install-time refusal.
 
 - **An image can configure its toolkit.** An image that ships `/etc/toolbase/config.yaml` (a flat mapping of the toolkit's `config:` keys to values valid inside it) has it read at install. It is the lowest config layer, under the user, project and private layers: install doesn't prompt for those keys, `path` values from the image skip the host existence check, bundles they satisfy are served, and `tb config show` marks them `# from image`.
 
-- **`tb install --image REF`** installs a different image than a container toolkit declares — a locally built variant, say — pulled, checked, pinned and read for config the same way.
+- **`tb install --image REF`** installs a different image than the toolkit offers — a locally built variant, say — pulled, checked, pinned and read for config the same way. It implies `--container`.
 
 - **`tb exec TOOLKIT -- CMD` and `tb shell TOOLKIT`** run a command or an interactive shell in a toolkit's environment: a container toolkit's image with the same mounts, `HOME` and environment its tools get, or a venv/conda toolkit's interpreter first on PATH. The process is replaced, so the terminal, signals and exit status are the command's.
 

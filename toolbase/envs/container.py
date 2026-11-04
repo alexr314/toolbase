@@ -1,12 +1,17 @@
 """
 Container environments: a toolkit whose environment is an OCI image.
 
-A toolkit opts in with an explicit manifest block::
+A toolkit offers an image in its manifest::
 
     environment:
-      type: container
-      image: ghcr.io/owner/mytoolkit-env:1.0.0
-      python: python3          # interpreter inside the image (default)
+      container:
+        image: ghcr.io/owner/mytoolkit-env:1.0.0
+        python: python3        # interpreter inside the image (default)
+      type: container          # optional: install in the image by default
+
+Without ``type: container`` the image is an option: the toolkit installs
+into a venv as before, and into the image with ``tb install --container``
+(or ``--image``). With it, the image is how the toolkit installs.
 
 The image is the toolkit's *environment* -- its Python with the toolkit's
 dependencies, ``orchestral-ai`` and ``mcp``, plus any external software. The
@@ -106,23 +111,37 @@ class Bind:
     read_only: bool = False
 
 
-def is_container_env(env_config: Any) -> bool:
+def offers_container(env_config: Any) -> bool:
+    """The manifest's ``environment:`` names an image to run in."""
+    return isinstance(env_config, Mapping) and env_config.get("container") is not None
+
+
+def requires_container(env_config: Any) -> bool:
+    """The manifest makes the image how the toolkit installs."""
     return isinstance(env_config, Mapping) and env_config.get("type") == ENV_TYPE
 
 
 def parse_spec(env_config: Any) -> ContainerSpec:
-    """Validate an ``environment: {type: container, ...}`` block."""
-    if not is_container_env(env_config):
-        raise ContainerError("environment.type is not 'container'")
-    image = env_config.get("image")
+    """Validate the ``environment.container`` block of a manifest."""
+    block = env_config.get("container") if isinstance(env_config, Mapping) else None
+    if block is None:
+        raise ContainerError(
+            "environment.container is required to run in a container "
+            "(environment: {container: {image: <ref>}})"
+        )
+    if not isinstance(block, Mapping):
+        raise ContainerError("environment.container must be a mapping")
+    image = block.get("image")
     if not isinstance(image, str) or not image.strip():
         raise ContainerError(
-            "environment.image is required for type: container "
-            "(e.g. ghcr.io/owner/toolkit-env:1.0.0)"
+            "environment.container.image is required "
+            "(e.g. ghcr.io/owner/mytoolkit-env:1.0.0)"
         )
-    python = env_config.get("python", "python3")
+    python = block.get("python", "python3")
     if not isinstance(python, str) or not python.strip():
-        raise ContainerError("environment.python must be a non-empty string")
+        raise ContainerError(
+            "environment.container.python must be a non-empty string"
+        )
     return ContainerSpec(image=image.strip(), python=python.strip())
 
 

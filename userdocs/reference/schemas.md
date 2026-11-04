@@ -111,15 +111,20 @@ filtering so the two layers always agree.
 ### `environment` — running in a container
 
 By default a toolkit gets a venv (or a conda env when its Python differs from
-the one running `tb`). A toolkit whose environment is an image says so
-explicitly:
+the one running `tb`). A toolkit can also offer an image to run in:
 
 ```yaml
 environment:
-  type: container
-  image: ghcr.io/owner/mytoolkit-env:1.0.0   # tag or @sha256 digest
-  python: python3                            # interpreter inside the image (default)
+  container:
+    image: ghcr.io/owner/mytoolkit-env:1.0.0   # tag or @sha256 digest
+    python: python3                            # interpreter inside the image (default)
+  # type: container                            # install in the image by default
 ```
+
+With only the `container:` block, the image is an option: `tb install` still
+builds a venv, and `tb install --container` installs into the image. Adding
+`type: container` makes the image how the toolkit installs, for a toolkit
+that cannot run any other way.
 
 The image is the environment: it must provide Python 3.12+ with the toolkit's
 dependencies, `orchestral-ai` and `mcp`, plus any external software the tools
@@ -169,5 +174,5 @@ as the toolkit's tools: for one-time setup a program in the image needs, for
 debugging, or to use a program the image ships without installing it on the
 host.
 
-Only `type: container` selects this. A bare `Dockerfile` or
+Only the `container:` block selects a container. A bare `Dockerfile` or
 `docker_required: true` is still refused at install, as before.

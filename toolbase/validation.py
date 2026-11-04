@@ -290,9 +290,11 @@ class ToolkitMetadata(BaseModel):
         None,
         description=(
             "How the toolkit's environment is built. Omitted: a venv (or "
-            "conda when python differs). `{type: container, image: <ref>, "
-            "python: python3}`: the image is the environment, pulled at "
-            "install and run with docker, podman or apptainer at serve."
+            "conda when python differs). `container: {image: <ref>}` offers "
+            "an image to run in (`tb install --container`); with "
+            "`type: container` the image is how the toolkit installs. The "
+            "image is pulled at install and run with podman, docker or "
+            "apptainer at serve."
         ),
     )
     expected_toolkits: Optional[List[str]] = Field(
@@ -411,21 +413,21 @@ class ToolkitMetadata(BaseModel):
     @field_validator('environment')
     @classmethod
     def validate_environment(cls, v):
-        """``environment:`` is a mapping. With ``type: container`` it must
-        name an image; no other ``type`` exists (the legacy keys --
-        ``python``, ``docker_required`` -- carry no ``type``)."""
+        """``environment:`` is a mapping. A ``container:`` block must name an
+        image; ``type``, when given, is ``container`` and needs that block.
+        The legacy keys (``python``, ``docker_required``) are unchanged."""
         if v is None:
             return v
         if not isinstance(v, dict):
             raise ValueError("environment must be a mapping")
         env_type = v.get('type')
-        if env_type is None:
-            return v
-        if env_type != 'container':
+        if env_type is not None and env_type != 'container':
             raise ValueError(
                 f"environment.type {env_type!r} is not supported; the only "
                 "type is 'container' (omit type for a venv/conda toolkit)"
             )
+        if env_type is None and v.get('container') is None:
+            return v
         from .envs.container import ContainerError, parse_spec
         try:
             parse_spec(v)

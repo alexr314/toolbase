@@ -7,7 +7,7 @@
 
 | Command | Purpose | Key flags |
 |---|---|---|
-| `tb install NAME` | Install a toolkit into the cache (registry name, `name@version`, or a local path). Writes no manifest and takes no scope | `-e`, `-a/--activate`, `--version`, `--bundle`, `--rebuild`, `--no-skills`, `--image` (container toolkits) |
+| `tb install NAME` | Install a toolkit into the cache (registry name, `name@version`, or a local path). Writes no manifest and takes no scope | `-e`, `-a/--activate`, `--version`, `--bundle`, `--rebuild`, `--no-skills`, `--container`, `--image` |
 | `tb install FILE.yaml` | Install every toolkit an import file lists (one command provisions a project's set) | prompt flags; per-toolkit options go on the entries |
 | `tb install FILE.tar.gz` | Install an exported toolkit tarball (registry-free distribution) | same flags as a path install; `-e` rejected |
 | `tb export [PATH]` | Package a toolkit dir as `<name>-<version>.tar.gz` (publish's packaging, no upload) | `-o/--output` |

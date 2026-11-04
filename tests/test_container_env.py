@@ -28,18 +28,27 @@ from toolbase.envs import container as ct
 
 
 def test_parse_spec_defaults_python():
-    spec = ct.parse_spec({"type": "container", "image": "ghcr.io/o/env:1"})
+    spec = ct.parse_spec({"container": {"image": "ghcr.io/o/env:1"}})
     assert spec == ct.ContainerSpec(image="ghcr.io/o/env:1", python="python3")
 
 
 @pytest.mark.parametrize("block", [
     {"type": "container"},
-    {"type": "container", "image": ""},
-    {"type": "container", "image": "x", "python": ""},
+    {"container": "ghcr.io/o/env:1"},
+    {"container": {"image": ""}},
+    {"container": {"image": "x", "python": ""}},
 ])
 def test_parse_spec_rejects_incomplete(block):
     with pytest.raises(ct.ContainerError):
         ct.parse_spec(block)
+
+
+def test_offers_and_requires_container():
+    offered = {"python": "3.12", "container": {"image": "x:1"}}
+    assert ct.offers_container(offered) and not ct.requires_container(offered)
+    required = {**offered, "type": "container"}
+    assert ct.offers_container(required) and ct.requires_container(required)
+    assert not ct.offers_container({"python": "3.12"})
 
 
 def _manifest(**extra):
@@ -51,14 +60,18 @@ def _manifest(**extra):
 
 def test_manifest_validation_accepts_container_and_legacy():
     from toolbase.validation import ToolkitMetadata
-    ToolkitMetadata(**_manifest(environment={"type": "container", "image": "img:1"}))
+    ToolkitMetadata(**_manifest(environment={
+        "type": "container", "container": {"image": "img:1"}}))
+    ToolkitMetadata(**_manifest(environment={
+        "python": "3.12", "container": {"image": "img:1"}}))
     ToolkitMetadata(**_manifest(environment={"python": "3.12"}))
     ToolkitMetadata(**_manifest())
 
 
 @pytest.mark.parametrize("env", [
-    {"type": "docker", "image": "x"},
+    {"type": "docker", "container": {"image": "x"}},
     {"type": "container"},
+    {"container": {"python": "python3"}},
     "container",
 ])
 def test_manifest_validation_rejects_bad_environment(env):
@@ -69,10 +82,15 @@ def test_manifest_validation_rejects_bad_environment(env):
 
 
 def test_detect_environment_type_container_is_explicit_only(tmp_path):
+    import click
     from toolbase.cli import detect_environment_type
-    assert detect_environment_type(
-        tmp_path, {"environment": {"type": "container", "image": "x"}},
-    )[0] == "container"
+    offered = {"environment": {"container": {"image": "x"}}}
+    assert detect_environment_type(tmp_path, offered)[0] == "venv"
+    assert detect_environment_type(tmp_path, offered, container=True)[0] == "container"
+    required = {"environment": {"type": "container", "container": {"image": "x"}}}
+    assert detect_environment_type(tmp_path, required)[0] == "container"
+    with pytest.raises(click.UsageError, match="does not offer a container"):
+        detect_environment_type(tmp_path, {"name": "plain"}, container=True)
     # A Dockerfile alone keeps its legacy (refused) docker mode.
     (tmp_path / "Dockerfile").write_text("FROM scratch\n")
     assert detect_environment_type(tmp_path, {})[0] == "docker"
@@ -349,7 +367,8 @@ def _container_toolkit(parent: Path, name="ctrdemo") -> Path:
     (tk / "toolkit.yaml").write_text(yaml.safe_dump({
         "name": name, "version": "0.1.0", "description": "d", "author": "a",
         "category": "other",
-        "environment": {"type": "container", "image": "ghcr.io/o/ctrdemo-env:0.1"},
+        "environment": {"type": "container",
+                        "container": {"image": "ghcr.io/o/ctrdemo-env:0.1"}},
         "tools": [{"name": "where", "function": "tools.where", "description": "x"}],
     }))
     (tk / "tools" / "__init__.py").write_text(
@@ -580,15 +599,44 @@ def test_install_image_override(tmp_path, fake_docker, isolated_home):
     assert ["pull", "localhost/ctrdemo-env:custom"] in _calls(fake_docker)
 
 
-def test_install_image_rejected_for_venv_toolkit(tmp_path, isolated_home):
+def test_install_image_rejected_without_offered_container(tmp_path, isolated_home):
     src = _container_toolkit(tmp_path / "src")
     data = yaml.safe_load((src / "toolkit.yaml").read_text())
     del data["environment"]
     (src / "toolkit.yaml").write_text(yaml.safe_dump(data))
     from toolbase import cli
-    result = CliRunner().invoke(cli.main, ["install", str(src), "--image", "x:1"])
-    assert result.exit_code != 0
-    assert "--image applies only to container toolkits" in result.output
+    for flags in (["--image", "x:1"], ["--container"]):
+        result = CliRunner().invoke(cli.main, ["install", str(src), *flags])
+        assert result.exit_code == 2, result.output
+        assert "does not offer a container image" in result.output
+
+
+def test_offered_container_installs_on_request(tmp_path, fake_docker, isolated_home,
+                                               monkeypatch):
+    """An offered (not required) image is used only with --container; the
+    default install of the same toolkit is a venv."""
+    src = _container_toolkit(tmp_path / "src")
+    data = yaml.safe_load((src / "toolkit.yaml").read_text())
+    data["environment"].pop("type")
+    (src / "toolkit.yaml").write_text(yaml.safe_dump(data))
+    from toolbase import cli
+    result = CliRunner().invoke(cli.main, ["install", str(src), "--container"],
+                                catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    from toolbase.envs import walk_cache
+    im = next(e for e in walk_cache() if e.name == "ctrdemo").install_meta
+    assert im["install_method"] == "container"
+
+    venv_built = []
+    monkeypatch.setattr(cli, "setup_venv_environment",
+                        lambda path, console, **kw: venv_built.append(path)
+                        or (Path(path) / ".venv" / "bin" / "python"))
+    result = CliRunner().invoke(cli.main, ["install", str(src), "--rebuild"],
+                                catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert venv_built
+    im = next(e for e in walk_cache() if e.name == "ctrdemo").install_meta
+    assert im["install_method"] == "venv"
 
 
 # ── tb exec / tb shell ───────────────────────────────────────────────────
