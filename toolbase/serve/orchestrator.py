@@ -785,6 +785,13 @@ def container_launch_command(
 
     home = None if ct.is_sif_runtime(runtime) else _container_home(disc.name)
     editable_src = meta.get("source_path") if meta.get("editable") else None
+    # A value the image itself provides names a path inside the image; a
+    # host directory at the same path must not be mounted over it.
+    provided = ct.image_config(meta)
+    host_values = [
+        v for k, v in (state_config or {}).items()
+        if k not in provided or provided[k] != v
+    ]
     binds = ct.collect_binds(
         toolkit_dir=Path(disc.path).resolve(),
         toolbase_pkg_dir=_toolbase_package_dir(),
@@ -792,7 +799,7 @@ def container_launch_command(
         workdir=workdir,
         home_dir=home,
         editable_source=Path(editable_src).resolve() if editable_src else None,
-        config_values=(state_config or {}).values(),
+        config_values=host_values,
         extra=ct.extra_binds_from_env(),
     )
     env = {

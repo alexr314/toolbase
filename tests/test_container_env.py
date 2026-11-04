@@ -706,3 +706,30 @@ def test_exec_requires_a_command(monkeypatch):
     assert CliRunner().invoke(cli.main, ["exec", "demo", "--", "a", "-x"]).exit_code == 0
     assert CliRunner().invoke(cli.main, ["exec", "demo", "b", "--flag"]).exit_code == 0
     assert called == [["a", "-x"], ["b", "--flag"]]
+
+
+def test_image_values_are_never_mounted_from_host(tmp_path, monkeypatch):
+    """An image value names a path inside the image. Even when the host has
+    a directory at that path, it must not be mounted over the image's."""
+    from toolbase.serve import orchestrator as orch
+    monkeypatch.setattr(orch, "CONFIG_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(orch, "LOGS_DIR", tmp_path / "logs")
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")   # keep the paths below outside it
+    host_dir = tmp_path / "shared-prefix"
+    host_dir.mkdir()
+    user_dir = tmp_path / "user-install"
+    user_dir.mkdir()
+    disc = orch.ToolkitDiscovery(
+        name="demo", path=tmp_path,
+        meta={"environment": "container", "runtime": "docker", "image_ref": "img",
+              "image_config": {"prefix": str(host_dir), "other": str(user_dir)}},
+    )
+    argv = orch._build_host_command(disc, state_config={
+        "prefix": str(host_dir),          # from the image: not mounted
+        "other": str(tmp_path / "x"),     # user override of an image key
+        "mine": str(user_dir),            # user value: mounted
+    })
+    mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+    assert not any(m.startswith(f"{host_dir}:") for m in mounts)
+    assert any(m.startswith(f"{user_dir}:") for m in mounts)
