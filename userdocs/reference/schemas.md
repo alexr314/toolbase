@@ -107,3 +107,67 @@ stripped (PascalCase preserved) — so `SolveEquationTool` advertises as
 `<toolkit>__SolveEquation`. Use `display_name` when the class name isn't
 agent-friendly; the orchestrator uses the same resolution for bundle
 filtering so the two layers always agree.
+
+### `environment` — running in a container
+
+By default a toolkit gets a venv (or a conda env when its Python differs from
+the one running `tb`). A toolkit whose environment is an image says so
+explicitly:
+
+```yaml
+environment:
+  type: container
+  image: ghcr.io/owner/mytoolkit-env:1.0.0   # tag or @sha256 digest
+  python: python3                            # interpreter inside the image (default)
+```
+
+The image is the environment: it must provide Python 3.12+ with the toolkit's
+dependencies, `orchestral-ai` and `mcp`, plus any external software the tools
+call. Toolbase never installs into an image, so `bundles.*.deps` are not
+installed for a container toolkit — put them in the image. The toolkit's code,
+`skills/` and `toolkit.yaml` still come from the toolkit itself and are
+mounted read-only at serve.
+
+`tb install` pulls the image with the first runtime found on PATH (`podman`,
+`docker`, `apptainer`, `singularity`; set `TOOLBASE_CONTAINER_RUNTIME` to
+choose), checks that it can host a toolkit, and pins what it pulled: the
+repository digest for Docker/Podman, a `.sif` file in the cache slot for
+Apptainer. A moved tag never changes an installed toolkit.
+
+At serve the toolkit runs inside the image. The project directory, the
+toolkit, the logs directory and any path-typed config value that exists on
+the host are mounted at the same absolute path inside, so paths mean the same
+thing on both sides. Add more mounts (cluster scratch or project filesystems)
+with `TOOLBASE_CONTAINER_BINDS=/scratch,/project:ro`. Only toolbase's own
+variables reach the container; inside it, `TOOLBASE_CONTAINER_RUNTIME` and
+`TOOLBASE_CONTAINER_IMAGE` name the runtime and image (e.g. to wrap a batch
+job's payload in `apptainer exec`).
+
+An image can configure its toolkit by shipping `/etc/toolbase/config.yaml`, a
+flat mapping of the toolkit's `config:` keys to values valid inside the image:
+
+```yaml
+# /etc/toolbase/config.yaml, inside the image
+sometool_path: /opt/sometool
+```
+
+`tb install` reads it and records it with the install. It is the lowest config
+layer: values in the user, project or private layer win, so a user can still
+point a key elsewhere. Install does not prompt for a key the image provides,
+a `path` value from the image is not checked for existence on the host (it
+describes the image), and bundles whose `requires:` it satisfies are
+available. `tb config show` marks these values `# from image`.
+
+`tb install <toolkit> --image REF` installs a different image than the one
+the toolkit declares, e.g. a locally built variant that adds software the
+published image cannot carry. It is pulled, checked, pinned and read for
+config the same way.
+
+`tb exec <toolkit> -- <command>` and `tb shell <toolkit>` run a command or an
+interactive shell in the image with the same mounts, `HOME` and environment
+as the toolkit's tools: for one-time setup a program in the image needs, for
+debugging, or to use a program the image ships without installing it on the
+host.
+
+Only `type: container` selects this. A bare `Dockerfile` or
+`docker_required: true` is still refused at install, as before.

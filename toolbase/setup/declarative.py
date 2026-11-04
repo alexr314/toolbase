@@ -83,6 +83,7 @@ def run_install_setup(
     mode: str = "ask",
     base: Optional[Path] = None,
     console: Optional[Console] = None,
+    provided: Optional[Dict[str, Any]] = None,
 ) -> InstallSetupResult:
     """Walk the schema, prompt the user, write the config file.
 
@@ -102,6 +103,11 @@ def run_install_setup(
     toolkit doesn't blow away a working config. Re-running
     ``run_install_setup`` only prompts for fields that are missing,
     invalid, or carry the NEEDS_VALUE_SENTINEL.
+
+    ``provided`` holds values supplied from elsewhere -- the config a
+    container toolkit's image provides. Those fields count as filled and
+    are neither prompted for nor written: the value stays with the image,
+    so a later image can change it, and a value the user sets still wins.
     """
     out = console or Console(stderr=True)
     existing = load_config(toolkit_name, base=base)
@@ -124,7 +130,14 @@ def run_install_setup(
             "([dim]non-interactive mode: filling defaults[/dim])"
         )
 
+    provided = provided or {}
     for field in schema.fields:
+        if field.name in provided and existing.get(field.name) in (
+            None, NEEDS_VALUE_SENTINEL,
+        ):
+            existing.pop(field.name, None)
+            result.fields_filled.append(field.name)
+            continue
         # Existing valid value? Keep it.
         if field.name in existing and existing[field.name] != NEEDS_VALUE_SENTINEL:
             try:
@@ -285,6 +298,7 @@ def load_state_config(
     *,
     base: Optional[Path] = None,
     project_root: Optional[Path] = None,
+    base_layer: Optional[Dict[str, Any]] = None,
 ) -> StateConfigResolution:
     """Read the toolkit's stored config and validate it against the schema.
 
@@ -316,6 +330,11 @@ def load_state_config(
     here, in the orchestrator's process — so ``${CWD}`` resolves to
     the harness's launch directory (the agent's workspace), not to
     wherever the user ran ``tb install``.
+
+    ``base_layer`` sits below every stored layer and above the schema
+    default: the config a container toolkit's image provides. Its values
+    describe the image, not this machine, so a ``path`` field filled from
+    it is not checked for existence here (``must_exist`` is skipped).
     """
     resolution = StateConfigResolution()
     try:
@@ -346,6 +365,12 @@ def load_state_config(
         # state field. Strip it before validation / pass-through.
         if "schema_version" in stored:
             stored = {k: v for k, v in stored.items() if k != "schema_version"}
+        from_base_layer = set()
+        if base_layer:
+            for k, v in base_layer.items():
+                if stored.get(k) in (None, NEEDS_VALUE_SENTINEL):
+                    stored = {**stored, k: v}
+                    from_base_layer.add(k)
     except ValueError as e:
         # Malformed YAML — treat as "everything missing." The
         # orchestrator surfaces this as a skip with the parse error.
@@ -385,8 +410,11 @@ def load_state_config(
                 resolution.invalid.append((field.name, str(e)))
                 continue
 
+        checked = field
+        if field.name in from_base_layer and field.must_exist:
+            checked = field.model_copy(update={"must_exist": False})
         try:
-            value = coerce_value(field, raw)
+            value = coerce_value(checked, raw)
         except ConfigError as e:
             resolution.invalid.append((field.name, str(e)))
             continue

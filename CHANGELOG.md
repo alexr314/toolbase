@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Container environments.** A toolkit can declare an image as its environment:
+
+  ```yaml
+  environment:
+    type: container
+    image: ghcr.io/owner/mytoolkit-env:1.0.0
+  ```
+
+  `tb install` pulls it, checks it can host a toolkit (Python 3.12+ with `orchestral-ai` and `mcp`), and pins what it pulled — the repository digest under Docker/Podman, a `.sif` in the cache slot under Apptainer. `tb serve` runs the unchanged toolkit host inside it over the same stdio wire, so loadouts, bundles, namespacing and restarts work as for a venv toolkit.
+
+  Runtime-agnostic: `podman`, `docker`, `apptainer` or `singularity`, the first on PATH or `TOOLBASE_CONTAINER_RUNTIME`. The same image serves a laptop and an HPC cluster.
+
+  Host paths are mounted at the same absolute path inside (project, toolkit, logs, path-typed config values that exist on the host, and `TOOLBASE_CONTAINER_BINDS`), so a path a tool returns is valid for the agent outside. Only toolbase's own variables cross into the container. Docker runs as the caller's uid with a persistent per-toolkit `HOME` under `~/.toolbase/container-home/`; Podman uses `--userns=keep-id`; Apptainer runs as the caller.
+
+  `tb status` reports a container toolkit whose runtime or `.sif` is missing. `tb clean` never removes one for that reason — on a cluster a missing runtime is usually an unloaded module.
+
+  Only the explicit `type: container` selects this; a bare `Dockerfile` or `docker_required` keeps its install-time refusal.
+
+- **An image can configure its toolkit.** An image that ships `/etc/toolbase/config.yaml` (a flat mapping of the toolkit's `config:` keys to values valid inside it) has it read at install. It is the lowest config layer, under the user, project and private layers: install doesn't prompt for those keys, `path` values from the image skip the host existence check, bundles they satisfy are served, and `tb config show` marks them `# from image`.
+
+- **`tb install --image REF`** installs a different image than a container toolkit declares — a locally built variant, say — pulled, checked, pinned and read for config the same way.
+
+- **`tb exec TOOLKIT -- CMD` and `tb shell TOOLKIT`** run a command or an interactive shell in a toolkit's environment: a container toolkit's image with the same mounts, `HOME` and environment its tools get, or a venv/conda toolkit's interpreter first on PATH. The process is replaced, so the terminal, signals and exit status are the command's.
+
 ## [0.16.0] — 2026-09-15
 
 ### Added

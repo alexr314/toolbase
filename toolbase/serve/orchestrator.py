@@ -152,6 +152,14 @@ class ToolkitRuntime:
 # ── discovery ───────────────────────────────────────────────────────────
 
 
+# Install-metadata keys a container slot carries (see envs/container.py).
+_CONTAINER_META_KEYS = (
+    "runtime", "image", "image_ref", "image_digest", "image_id",
+    "sif_path", "container_python", "image_config", "declared_image",
+    "editable", "source_path",
+)
+
+
 def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscovery]:
     """Discover installed toolkits from the 0.5.0 cache layout.
 
@@ -236,7 +244,7 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
                 "python_version",
                 chosen.install_meta.get("python_version", "?"),
             )
-            for k in ("python_path", "env_name"):
+            for k in ("python_path", "env_name", *_CONTAINER_META_KEYS):
                 if k not in meta and k in chosen.install_meta:
                     meta[k] = chosen.install_meta[k]
 
@@ -245,7 +253,7 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
             env = meta.get("environment")
             if env == "docker":
                 skip = "Docker mode (not yet supported)"
-            elif env not in ("venv", "conda"):
+            elif env not in ("venv", "conda", "container"):
                 skip = f"unknown environment type: {env!r}"
         if not skip:
             # A venv whose base interpreter was deleted still looks
@@ -255,6 +263,11 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
             problem = interpreter_problem(meta)
             if problem:
                 skip = f"{problem} — run `tb clean`, then reinstall"
+            elif meta.get("environment") == "container":
+                from ..envs.container import readiness_problem
+                problem = readiness_problem(meta)
+                if problem:
+                    skip = problem
 
         found.append(ToolkitDiscovery(
             name=name, path=chosen.path, meta=meta, skip_reason=skip,
@@ -295,7 +308,7 @@ def _legacy_discover_toolkits(toolkits_dir: Path) -> List[ToolkitDiscovery]:
         env = meta.get("environment")
         if env == "docker":
             skip = "Docker mode (not yet supported)"
-        elif env not in ("venv", "conda"):
+        elif env not in ("venv", "conda", "container"):
             skip = f"unknown environment type: {env!r}"
 
         found.append(ToolkitDiscovery(
@@ -373,8 +386,10 @@ def _resolve_state_config(
         except Exception:
             project_root = None
 
+        from ..envs.container import image_config
         resolution = load_state_config(
             disc.name, schema, project_root=project_root,
+            base_layer=image_config(disc.meta),
         )
         if overrides:
             # Anything the embedder supplies is going to reach the host, so
@@ -630,8 +645,10 @@ def _resolve_bundle_availability(
         except Exception:
             project_root = None
         if project_root is not None:
+            from ..envs.container import image_config
             resolved_config = resolve_toolkit_config(
                 disc.name, project_root,
+                base_layer=image_config(disc.meta),
             )
     except Exception:
         # Pass-through on any error — better to over-serve than block
@@ -695,7 +712,105 @@ def _build_host_command(
             "conda", "run", "--no-capture-output", "-n", env_name,
             "python",
         ] + base_args
+    if disc.env_type == "container":
+        return _build_container_command(disc, base_args, state_config=state_config)
     raise RuntimeError(f"unsupported env_type {disc.env_type!r}")
+
+
+def _container_home(toolkit_name: str) -> Path:
+    """A writable HOME for an OCI container run as the caller's uid.
+
+    The caller's uid usually has no passwd entry (and so no home) in the
+    image; tools that cache under ``~`` would then fail. One directory per
+    toolkit, kept across sessions so those caches persist.
+    """
+    home = CONFIG_DIR / "container-home" / toolkit_name
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def _build_container_command(
+    disc: ToolkitDiscovery,
+    base_args: List[str],
+    *,
+    state_config: Optional[Dict[str, Any]] = None,
+    workdir: Optional[Path] = None,
+) -> List[str]:
+    """Wrap the host argv in the recorded runtime's run/exec command.
+
+    The toolkit host inside is the same ``python -P -m
+    toolbase._toolkit_host`` a venv toolkit runs; only the launcher differs.
+    """
+    python = disc.meta.get("container_python") or "python3"
+    return container_launch_command(
+        disc, [python] + base_args,
+        state_config=state_config, workdir=workdir,
+        extra_env={
+            # The toolbase package is mounted read-only; don't try to
+            # write its bytecode.
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "TOOLBASE_HOST_LOG": str(LOGS_DIR.resolve() / f"{disc.name}.log"),
+        },
+    )
+
+
+def container_launch_command(
+    disc: ToolkitDiscovery,
+    inner: List[str],
+    *,
+    state_config: Optional[Dict[str, Any]] = None,
+    workdir: Optional[Path] = None,
+    tty: bool = False,
+    extra_env: Optional[Dict[str, str]] = None,
+) -> List[str]:
+    """The runtime command that runs ``inner`` in a container toolkit's image.
+
+    Shared by serve (the toolkit host) and ``tb exec`` / ``tb shell``, so a
+    command run by hand sees exactly the mounts, ``HOME`` and environment
+    the toolkit's tools do. Mounts are same-path (see
+    ``envs.container.collect_binds``), so every path means the same thing
+    inside and outside.
+    """
+    from ..envs import container as ct
+
+    meta = disc.meta
+    runtime = meta.get("runtime")
+    image_ref = meta.get("image_ref")
+    if not runtime or not image_ref:
+        raise RuntimeError(
+            f"container toolkit {disc.name!r} has no runtime/image_ref in metadata"
+        )
+    workdir = Path(workdir or os.getcwd()).resolve()
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+
+    home = None if ct.is_sif_runtime(runtime) else _container_home(disc.name)
+    editable_src = meta.get("source_path") if meta.get("editable") else None
+    binds = ct.collect_binds(
+        toolkit_dir=Path(disc.path).resolve(),
+        toolbase_pkg_dir=_toolbase_package_dir(),
+        logs_dir=LOGS_DIR.resolve(),
+        workdir=workdir,
+        home_dir=home,
+        editable_source=Path(editable_src).resolve() if editable_src else None,
+        config_values=(state_config or {}).values(),
+        extra=ct.extra_binds_from_env(),
+    )
+    env = {
+        "PYTHONPATH": ct.TOOLBASE_MOUNT_ROOT,
+        "PYTHONUNBUFFERED": "1",
+        # Let a toolkit find its own environment, e.g. to wrap a batch
+        # job's payload in ``apptainer exec <sif>``.
+        "TOOLBASE_CONTAINER_RUNTIME": runtime,
+        "TOOLBASE_CONTAINER_IMAGE": image_ref,
+    }
+    if home is not None:
+        env["HOME"] = str(home)
+    env.update(extra_env or {})
+    uid, gid = ct.host_ids()
+    return ct.run_argv(
+        runtime, image_ref, inner,
+        binds=binds, env=env, workdir=str(workdir), uid=uid, gid=gid, tty=tty,
+    )
 
 
 # Environment variables never stripped by ``_strip_caller_env_activation``,

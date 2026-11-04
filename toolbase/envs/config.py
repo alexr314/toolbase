@@ -76,6 +76,7 @@ def resolve_toolkit_config(
     project_root: Path,
     *,
     user_base: Optional[Path] = None,
+    base_layer: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Resolve a toolkit's effective config: user → project, project wins.
 
@@ -84,6 +85,8 @@ def resolve_toolkit_config(
         project_root: discovered project root (real project or
             default-project — same data shape either way).
         user_base: test override for ``~/.toolbase/``.
+        base_layer: values below every stored layer -- the config a
+            container toolkit's image provides. Any stored value wins.
 
     Returns:
         Merged dict of effective config values. Empty dict if neither
@@ -114,7 +117,7 @@ def resolve_toolkit_config(
     project_data = load_project_config_layer(toolkit, project_root)
     local_data = load_project_local_config_layer(toolkit, project_root)
 
-    merged: Dict[str, Any] = {}
+    merged: Dict[str, Any] = dict(base_layer or {})
     merged.update(user_data)
     merged.update(project_data)  # project wins over user key-by-key
     merged.update(local_data)    # project-local (machine state) wins overall
