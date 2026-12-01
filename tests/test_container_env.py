@@ -470,7 +470,11 @@ def test_status_reports_missing_runtime_and_clean_keeps_slot(
     unloaded module)."""
     src = _container_toolkit(tmp_path / "src")
     assert _install(src).exit_code == 0
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # A PATH with no runtime on it at all: /usr/bin holds a real docker on
+    # some machines (GitHub's runners among them).
+    empty = tmp_path / "no-runtime"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
     monkeypatch.chdir(tmp_path)
     from toolbase import cli
     status = CliRunner().invoke(cli.main, ["status"], catch_exceptions=False)
