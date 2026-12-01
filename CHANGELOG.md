@@ -8,6 +8,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **Container environments.** A toolkit can offer an image to run in:
+
+  ```yaml
+  environment:
+    container:
+      image: ghcr.io/owner/mytoolkit-env:1.0.0
+    # type: container   # install in the image by default
+  ```
+
+  With only the `container:` block the image is an option — `tb install` builds a venv as before and `tb install --container` installs into the image — so one toolkit serves users with their own installs and users without. `type: container` makes the image the only way the toolkit installs.
+
+  `tb install` pulls it, checks it can host a toolkit (Python 3.12+ with `orchestral-ai` and `mcp`), and pins what it pulled — the repository digest under Docker/Podman, a `.sif` in the cache slot under Apptainer. `tb serve` runs the unchanged toolkit host inside it over the same stdio wire, so loadouts, bundles, namespacing and restarts work as for a venv toolkit.
+
+  Runtime-agnostic: `podman`, `docker`, `apptainer` or `singularity`, the first on PATH or `TOOLBASE_CONTAINER_RUNTIME`. The same image serves a laptop and an HPC cluster.
+
+  Host paths are mounted at the same absolute path inside (project, toolkit, logs, path-typed config values that exist on the host, and `TOOLBASE_CONTAINER_BINDS`), so a path a tool returns is valid for the agent outside. Only toolbase's own variables cross into the container. Docker runs as the caller's uid with a persistent per-toolkit `HOME` under `~/.toolbase/container-home/`; Podman uses `--userns=keep-id`; Apptainer runs as the caller.
+
+  `tb status` reports a container toolkit whose runtime or `.sif` is missing. `tb clean` never removes one for that reason — on a cluster a missing runtime is usually an unloaded module.
+
+  Only the explicit forms select a container; a bare `Dockerfile` or `docker_required` keeps its install-time refusal.
+
+- **An image can configure its toolkit.** An image that ships `/etc/toolbase/config.yaml` (a flat mapping of the toolkit's `config:` keys to values valid inside it) has it read at install. It is the lowest config layer, under the user, project and private layers: install doesn't prompt for those keys, `path` values from the image skip the host existence check, bundles they satisfy are served, and `tb config show` marks them `# from image`.
+
+- **`tb install --image REF`** installs a different image than the toolkit offers — a locally built variant, say — pulled, checked, pinned and read for config the same way. It implies `--container`.
+
+- **`tb exec TOOLKIT -- CMD` and `tb shell TOOLKIT`** run a command or an interactive shell in a toolkit's environment: a container toolkit's image with the same mounts, `HOME` and environment its tools get, or a venv/conda toolkit's interpreter first on PATH. The process is replaced, so the terminal, signals and exit status are the command's.
+
+- **`TOOLBASE_CONTAINER_RUNTIME=inside`** for an image that carries toolbase itself (and a harness) as well as a toolkit's environment. Nothing is pulled, mounted or wrapped: the image's interpreter runs the toolkit host directly, `/etc/toolbase/config.yaml` is read in place, and the image's environment reaches the host unstripped. Inside such an image `tb install --container` puts any toolkit in it, whether or not the toolkit declares an image; `TOOLBASE_CONTAINER_IMAGE` names the image for the install record. Never chosen automatically.
+
+### Fixed
+
+- A toolkit served in a wrapped container (podman, docker, apptainer) now receives the provenance trace switch (`TOOLBASE_TRACE_HOST`). The container sees only the variables named on its command line, and the switch was set in the spawn environment alone.
+
 ---
 
 ## [0.17.0] — 2026-11-16

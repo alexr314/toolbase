@@ -7,7 +7,7 @@
 
 | Command | Purpose | Key flags |
 |---|---|---|
-| `tb install NAME` | Install a toolkit into the cache (registry name, `name@version`, or a local path). Writes no manifest and takes no scope | `-e`, `-a/--activate`, `--version`, `--bundle`, `--rebuild`, `--no-skills` |
+| `tb install NAME` | Install a toolkit into the cache (registry name, `name@version`, or a local path). Writes no manifest and takes no scope | `-e`, `-a/--activate`, `--version`, `--bundle`, `--rebuild`, `--no-skills`, `--container`, `--image` |
 | `tb install FILE.yaml` | Install every toolkit an import file lists (one command provisions a project's set) | prompt flags; per-toolkit options go on the entries |
 | `tb install FILE.tar.gz` | Install an exported toolkit tarball (registry-free distribution) | same flags as a path install; `-e` rejected |
 | `tb export [PATH]` | Package a toolkit dir as `<name>-<version>.tar.gz` (publish's packaging, no upload) | `-o/--output` |
@@ -22,13 +22,15 @@
 | `tb disconnect HARNESS` | Remove toolbase from a harness | `-u`, `-p` |
 | `tb orchestral` | Run the agent script from `tb connect orchestral` | `--script` |
 | `tb logs` | Tail the serve log | `-n`, `-f/-F`, `--all`, `--raw` |
+| `tb exec TOOLKIT -- CMD...` | Run a command in a toolkit's environment (its image, with serve's mounts, for a container toolkit; its venv or conda env otherwise) | |
+| `tb shell TOOLKIT` | Open an interactive shell in a toolkit's environment | |
 
 ## Configuration
 
 | Command | Purpose | Key flags |
 |---|---|---|
 | `tb install TOOLKIT[a,b]` or `tb install TOOLKIT --bundle a` | Install only the named bundle(s); additive on re-install (pip-style). | `--bundle`, `--rebuild`, plus all the usual install flags |
-| `tb config show TOOLKIT` | Show effective config (merged user+project) | `--user`, `--project`, `--layer` |
+| `tb config show TOOLKIT` | Show effective config (merged user+project, over the config a container toolkit's image provides) | `--user`, `--project`, `--layer` |
 | `tb config set TOOLKIT KEY VALUE` | Set one field | `--user`, `--project`, `--private` (gitignored machine paths), `--layer` |
 | `tb config unset TOOLKIT KEY` | Remove one field | layer flags |
 | `tb config init TOOLKIT` | Scaffold a commented YAML config file from the toolkit's `config:` schema | layer flags, `-f/--force` |

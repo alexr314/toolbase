@@ -286,6 +286,17 @@ class ToolkitMetadata(BaseModel):
     category: Optional[str] = Field(None, description="Category (astro, hep, quantum, etc.)")
     keywords: Optional[List[str]] = Field(default_factory=list, description="Keywords for search")
     python_version: Optional[str] = Field("3.11", description="Required Python version")
+    environment: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "How the toolkit's environment is built. Omitted: a venv (or "
+            "conda when python differs). `container: {image: <ref>}` offers "
+            "an image to run in (`tb install --container`); with "
+            "`type: container` the image is how the toolkit installs. The "
+            "image is pulled at install and run with podman, docker or "
+            "apptainer at serve."
+        ),
+    )
     expected_toolkits: Optional[List[str]] = Field(
         default_factory=list,
         description=(
@@ -398,6 +409,31 @@ class ToolkitMetadata(BaseModel):
                     f"expected_toolkits entry '{entry}' is too short (min 3 chars)"
                 )
         return [e.lower() for e in v]
+
+    @field_validator('environment')
+    @classmethod
+    def validate_environment(cls, v):
+        """``environment:`` is a mapping. A ``container:`` block must name an
+        image; ``type``, when given, is ``container`` and needs that block.
+        The legacy keys (``python``, ``docker_required``) are unchanged."""
+        if v is None:
+            return v
+        if not isinstance(v, dict):
+            raise ValueError("environment must be a mapping")
+        env_type = v.get('type')
+        if env_type is not None and env_type != 'container':
+            raise ValueError(
+                f"environment.type {env_type!r} is not supported; the only "
+                "type is 'container' (omit type for a venv/conda toolkit)"
+            )
+        if env_type is None and v.get('container') is None:
+            return v
+        from .envs.container import ContainerError, parse_spec
+        try:
+            parse_spec(v)
+        except ContainerError as e:
+            raise ValueError(str(e))
+        return v
 
     @field_validator('category')
     @classmethod

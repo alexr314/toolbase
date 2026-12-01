@@ -447,7 +447,8 @@ class _SectionedGroup(click.Group):
             "Installing & serving",
             ["search", "install", "uninstall", "use", "status", "list",
              "activate",
-             "deactivate", "serve", "connect", "disconnect", "logs", "trace"],
+             "deactivate", "serve", "connect", "disconnect", "logs", "trace",
+             "exec", "shell"],
         ),
         (
             "Configuration",
@@ -2041,7 +2042,8 @@ def config_show(toolkit_name, layer_explicit, layer_user, layer_project, layer_p
 
     Default (no flags): merged view of user + project layers, with each
     key annotated by which layer it came from. Project overrides user
-    key-by-key.
+    key-by-key; both override the config a container toolkit's image
+    provides.
 
     With ``--layer user|project`` (or ``--user``/``--project``): just
     that layer's stored values, no merging.
@@ -2055,6 +2057,8 @@ def config_show(toolkit_name, layer_explicit, layer_user, layer_project, layer_p
     )
 
     _yaml_path, schema = _resolve_toolkit_for_config(toolkit_name)
+    from .envs.container import image_config_for_slot
+    image_body = image_config_for_slot(_yaml_path.parent)
     secret_fields = set()
     if schema:
         secret_fields = {
@@ -2134,7 +2138,7 @@ def config_show(toolkit_name, layer_explicit, layer_user, layer_project, layer_p
         k: v for k, v in project_data.items() if k != "schema_version"
     }
 
-    if not user_body and not project_body:
+    if not user_body and not project_body and not image_body:
         console.print(
             f"[yellow]No config file yet for {toolkit_name}.[/yellow]"
         )
@@ -2154,6 +2158,9 @@ def config_show(toolkit_name, layer_explicit, layer_user, layer_project, layer_p
     # (they fall through to the schema default at serve time).
     all_keys: List[str] = list(user_body.keys())
     for k in project_body:
+        if k not in all_keys:
+            all_keys.append(k)
+    for k in image_body:
         if k not in all_keys:
             all_keys.append(k)
     schema_fields_by_name = (
@@ -2181,6 +2188,9 @@ def config_show(toolkit_name, layer_explicit, layer_user, layer_project, layer_p
         elif key in user_body:
             value = user_body[key]
             layer_tag = "user"
+        elif key in image_body:
+            value = image_body[key]
+            layer_tag = "image"
         else:
             # Falls through to schema default. Show the default itself
             # plus the resolved value if it's a template — so the user
@@ -2555,9 +2565,11 @@ def config_validate(toolkit_name):
 
     # Validate the merged user+project view — same view the orchestrator
     # uses at serve startup.
+    from .envs.container import image_config_for_slot
     project_root, _source = _resolve_active_project_root()
     resolution = load_state_config(
         toolkit_name, schema, project_root=project_root,
+        base_layer=image_config_for_slot(_yaml_path.parent),
     )
     if resolution.ok:
         n = len(resolution.state_config)
@@ -3163,11 +3175,15 @@ def load_toolkit_yaml(toolkit_path: Path) -> dict:
         return yaml.safe_load(f)
 
 
-def detect_environment_type(toolkit_path: Path, config: dict) -> tuple:
+def detect_environment_type(
+    toolkit_path: Path, config: dict, *, container: bool = False,
+) -> tuple:
     """
     Detect the appropriate environment type for a toolkit.
 
     Implements auto-detection logic:
+    - environment.type: container, or ``container`` requested for a
+      toolkit whose manifest offers an image → container
     - Explicit docker_required: true → docker
     - Has Dockerfile → docker
     - Different Python version + conda available → conda
@@ -3180,10 +3196,32 @@ def detect_environment_type(toolkit_path: Path, config: dict) -> tuple:
 
     Returns:
         tuple: (env_type, python_version)
-            env_type: 'venv', 'conda', or 'docker'
-            python_version: Required Python version (e.g., '3.11')
+            env_type: 'venv', 'conda', 'container', or 'docker'
+            python_version: Required Python version (e.g., '3.11'); '?'
+                for a container until the image is probed
     """
     env_config = config.get('environment', {})
+
+    # 0. Container environment: the manifest makes its image the
+    #    environment (``type: container``), or offers one and the caller
+    #    asked for it (``tb install --container``). Only these explicit
+    #    forms select it; the implicit Dockerfile / docker_required rules
+    #    below keep their refusal so an existing toolkit never changes
+    #    behaviour. The Python version comes from probing the image.
+    from .envs.container import offers_container, requires_container
+    if requires_container(env_config):
+        return ('container', '?')
+    if container:
+        # Inside an image (TOOLBASE_CONTAINER_RUNTIME=inside) that image is
+        # the environment on offer, whichever toolkit declared it.
+        from .envs.container import INSIDE_RUNTIME, RUNTIME_ENV_VAR
+        inside = os.environ.get(RUNTIME_ENV_VAR) == INSIDE_RUNTIME
+        if not offers_container(env_config) and not inside:
+            raise click.UsageError(
+                f"{config.get('name', 'this toolkit')} does not offer a "
+                "container image (no environment.container in toolkit.yaml)."
+            )
+        return ('container', '?')
 
     # 1. Explicit docker requirement
     if env_config.get('docker_required'):
@@ -3209,6 +3247,71 @@ def detect_environment_type(toolkit_path: Path, config: dict) -> tuple:
 
     # 4. Default: venv (same Python version, pure Python deps)
     return ('venv', current_py)
+
+
+def setup_container_environment(
+    slot: Path,
+    config: dict,
+    console: Console,
+    *,
+    runtime: Optional[str] = None,
+    image: Optional[str] = None,
+) -> Tuple[str, dict]:
+    """Pull and probe a container toolkit's image.
+
+    ``image`` replaces the manifest's ``environment.image`` -- a locally
+    built variant of the declared image, say. Returns ``(python_version,
+    container_meta)``; ``container_meta`` is recorded in both metadata files
+    and is what serve reads to build the runtime command, including the
+    config the image provides. Nothing is installed into the image.
+    """
+    from dataclasses import replace as _replace
+    from .envs import container as ct
+
+    try:
+        rt = ct.select_runtime(runtime)
+        env_block = config.get('environment')
+        if ct.is_inside(rt) and not ct.offers_container(env_block):
+            # A toolkit that declares no image, installed inside one: the
+            # image toolbase is running in is its environment.
+            spec = ct.ContainerSpec(
+                image=(os.environ.get(ct.IMAGE_ENV_VAR) or "").strip()
+                or "(the image toolbase runs in)")
+        else:
+            spec = ct.parse_spec(env_block)
+    except ct.ContainerError as e:
+        raise click.ClickException(str(e))
+    declared_image = spec.image
+    if image:
+        spec = _replace(spec, image=image)
+    if ct.is_inside(rt):
+        console.print(
+            "[bold blue]Using the image toolbase is running in "
+            f"(declared: {spec.image})...[/bold blue]"
+        )
+    else:
+        console.print(
+            f"[bold blue]Pulling {spec.image} with {rt}...[/bold blue]"
+        )
+    try:
+        meta = ct.pull(rt, spec, slot)
+        console.print(f"[green]✓ Image: {meta['image_ref']}[/green]")
+        probed = ct.probe(rt, meta['image_ref'], spec.python)
+    except ct.ContainerError as e:
+        raise click.ClickException(str(e))
+    console.print(
+        f"[green]✓ Image provides Python {probed.python_version} with "
+        "orchestral-ai and mcp[/green]"
+    )
+    if spec.image != declared_image:
+        meta['declared_image'] = declared_image
+    meta['image_config'] = probed.config
+    if probed.config:
+        console.print(
+            f"[green]✓ Image configures: "
+            f"{', '.join(sorted(probed.config))}[/green]"
+        )
+    return probed.python_version, meta
 
 
 def _run_pip_with_progress(
@@ -3640,6 +3743,8 @@ def _install_from_path(
     mode: str,
     requested_bundles: Optional[List[str]] = None,
     rebuild: bool = False,
+    container: bool = False,
+    image: Optional[str] = None,
 ) -> Optional[str]:
     """Install a toolkit from a local source directory.
 
@@ -3726,7 +3831,11 @@ def _install_from_path(
 
     # Detect env type up front (refuse docker before doing work).
     try:
-        env_type, python_version = detect_environment_type(source_path, config)
+        env_type, python_version = detect_environment_type(
+            source_path, config, container=container or bool(image),
+        )
+    except click.UsageError:
+        raise
     except Exception as e:
         console.print(f"[red]✗ Environment detection error: {e}[/red]")
         sys.exit(1)
@@ -3919,8 +4028,13 @@ def _install_from_path(
         console.print()
         python_path = None
         env_name = None
+        container_meta = None
         try:
-            if env_type == "venv":
+            if env_type == "container":
+                python_version, container_meta = setup_container_environment(
+                    slot, config, console, image=image,
+                )
+            elif env_type == "venv":
                 console.print("[bold blue]Setting up environment...[/bold blue]\n")
                 python_path = setup_venv_environment(
                     env_source_dir, console,
@@ -3933,6 +4047,9 @@ def _install_from_path(
                     env_source_dir, name, python_version, console,
                     extra_pip_specs=extra_pip_specs or None,
                 )
+        except click.ClickException as e:
+            console.print(f"\n[red]✗ Environment setup failed: {e.message}[/red]")
+            raise click.ClickException("Installation failed")
         except Exception as e:
             console.print(f"\n[red]✗ Environment setup failed: {e}[/red]")
             raise click.ClickException("Installation failed")
@@ -3958,6 +4075,7 @@ def _install_from_path(
                 sorted(set(bundles_to_install))
                 if requested_bundles is not None else None
             ),
+            container_meta=container_meta,
         )
         # Meta is committed; the slot is now a valid install.
         install_succeeded = True
@@ -3992,6 +4110,11 @@ def _install_from_path(
     elif env_type == "conda":
         console.print(
             f"Environment: conda env '{env_name}' (Python {python_version})"
+        )
+    elif env_type == "container":
+        console.print(
+            f"Environment: container {container_meta['image_ref']} via "
+            f"{container_meta['runtime']} (Python {python_version})"
         )
 
     # Skills: report only. Surfacing is a per-harness `tb connect` concern.
@@ -4056,6 +4179,7 @@ def _write_path_install_meta(
     editable: bool,
     source_path: Optional[Path],
     bundles: Optional[List[str]] = None,
+    container_meta: Optional[dict] = None,
 ) -> None:
     """Write .tb_meta.json + .install_meta.yaml for a path/editable install.
 
@@ -4096,6 +4220,8 @@ def _write_path_install_meta(
         meta["python_path"] = str(python_path)
     elif env_type == "conda":
         meta["env_name"] = env_name
+    elif env_type == "container" and container_meta:
+        meta.update(container_meta)
     _write_legacy_meta(slot, meta)
 
     extras: dict = {}
@@ -4103,6 +4229,8 @@ def _write_path_install_meta(
         extras["python_path"] = str(python_path)
     elif env_type == "conda":
         extras["env_name"] = env_name
+    elif env_type == "container" and container_meta:
+        extras.update(container_meta)
     extras["tools_count"] = tools_count
     extras["has_skills"] = len(skill_files) > 0
     extras["skills_count"] = len(skill_files)
@@ -4155,8 +4283,12 @@ def _available_bundles_for_surface(name: str, toolkit_dir: Path):
     try:
         from .serve.bundles import evaluate_bundles
         from .envs.config import resolve_toolkit_config
+        from .envs.container import image_config_for_slot
         project_root, _src = _resolve_active_project_root()
-        resolved = resolve_toolkit_config(name, project_root)
+        resolved = resolve_toolkit_config(
+            name, project_root,
+            base_layer=image_config_for_slot(toolkit_dir),
+        )
     except Exception:
         resolved = {}
     available = set(evaluate_bundles(bundles_block, resolved).available_bundles)
@@ -4482,9 +4614,24 @@ def _install_from_tarball(ctx, path: Path, *, version,
         "existing venv)."
     ),
 )
+@click.option(
+    '--container', 'container', is_flag=True, default=False,
+    help=(
+        "Install into the container image the toolkit offers "
+        "(environment.container in its toolkit.yaml) instead of a venv."
+    ),
+)
+@click.option(
+    '--image', 'image', default=None, metavar='REF',
+    help=(
+        "Install into this image instead of the one the toolkit offers "
+        "(e.g. a locally built variant of it); implies --container. It is "
+        "pulled, checked and pinned the same way."
+    ),
+)
 @_interactive_options
 @click.pass_context
-def install(ctx, name, version, editable, no_skills, activate_after, bundle_flags, rebuild, yes, no_, no_input):
+def install(ctx, name, version, editable, no_skills, activate_after, bundle_flags, rebuild, container, image, yes, no_, no_input):
     """
     Install a toolkit — from the registry or a local source directory.
 
@@ -4608,6 +4755,8 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
             mode=mode,
             requested_bundles=requested_bundles,
             rebuild=rebuild,
+            container=container,
+            image=image,
         )
         if activate_after and installed_name:
             _post_install_activate(
@@ -4807,7 +4956,9 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
 
     try:
         toolkit_config = load_toolkit_yaml(toolkit_dir)
-        env_type, python_version = detect_environment_type(toolkit_dir, toolkit_config)
+        env_type, python_version = detect_environment_type(
+            toolkit_dir, toolkit_config, container=container or bool(image),
+        )
 
         console.print(f"[green]✓ Environment: {env_type} (Python {python_version})[/green]")
 
@@ -4887,9 +5038,14 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
     console.print()
     python_path = None
     env_name = None
+    container_meta = None
 
     try:
-        if env_type == 'venv':
+        if env_type == 'container':
+            python_version, container_meta = setup_container_environment(
+                toolkit_dir, toolkit_config, console, image=image,
+            )
+        elif env_type == 'venv':
             console.print("[bold blue]Setting up environment...[/bold blue]\n")
             python_path = setup_venv_environment(
                 toolkit_dir, console,
@@ -4905,7 +5061,8 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
             )
 
     except Exception as e:
-        console.print(f"\n[red]✗ Environment setup failed: {e}[/red]")
+        _msg = e.message if isinstance(e, click.ClickException) else e
+        console.print(f"\n[red]✗ Environment setup failed: {_msg}[/red]")
 
         # Show error details if it's a subprocess error
         if isinstance(e, subprocess.CalledProcessError):
@@ -4949,6 +5106,8 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
         meta['python_path'] = str(python_path)
     elif env_type == 'conda':
         meta['env_name'] = env_name
+    elif env_type == 'container' and container_meta:
+        meta.update(container_meta)
 
     # Write the legacy ``.tb_meta.json`` (consumed by serve / setup runner)
     # AND the new ``.install_meta.yaml`` (canonical, schema-versioned).
@@ -4965,6 +5124,8 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
         install_extras["python_path"] = str(python_path)
     elif env_type == 'conda':
         install_extras["env_name"] = env_name
+    elif env_type == 'container' and container_meta:
+        install_extras.update(container_meta)
     install_extras["tools_count"] = tools_count
     install_extras["has_skills"] = len(skill_files) > 0
     install_extras["skills_count"] = len(skill_files)
@@ -5003,6 +5164,11 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
         console.print(f"Environment: venv (Python {python_version})")
     elif env_type == 'conda':
         console.print(f"Environment: conda env '{env_name}' (Python {python_version})")
+    elif env_type == 'container' and container_meta:
+        console.print(
+            f"Environment: container {container_meta['image_ref']} via "
+            f"{container_meta['runtime']} (Python {python_version})"
+        )
 
     if tools_count > 0:
         console.print(f"Tools: {tools_count} available")
@@ -5020,7 +5186,10 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
         try:
             from .setup import parse_config_block, run_install_setup
             config_schema = parse_config_block(config_block)
-            run_install_setup(name, config_schema, mode=mode)
+            run_install_setup(
+                name, config_schema, mode=mode,
+                provided=(container_meta or {}).get('image_config'),
+            )
         except Exception as e:
             # The block was already validated by `validate_toolkit`
             # before download (we wouldn't have reached this point if
@@ -5343,6 +5512,15 @@ def status_cmd():
                 f"  {name:<22} {r.version:<10} [dim]{problem}[/dim]"
             )
             broken_interpreters.append(name)
+        elif meta.get("environment") == "container":
+            # Reported, never cleaned: a runtime missing from PATH is
+            # often just an unloaded module on a cluster login node.
+            from .envs.container import readiness_problem
+            problem = readiness_problem(meta)
+            if problem:
+                issues.append(
+                    f"  {name:<22} {r.version:<10} [dim]{problem}[/dim]"
+                )
     for name, version in sorted(pins.items()):
         if name not in by_name:
             issues.append(
@@ -9013,6 +9191,143 @@ def logs(lines, follow, show_all, raw):
     except KeyboardInterrupt:
         # Quiet exit on Ctrl-C — no traceback noise.
         return
+
+
+# A login shell inside an image: bash where the image has it, sh otherwise.
+_CONTAINER_SHELL = [
+    "/bin/sh", "-c",
+    "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
+]
+
+
+def _toolkit_command(
+    toolkit_name: str,
+    command: List[str],
+    *,
+    tty: bool,
+) -> Tuple[List[str], Dict[str, str]]:
+    """Resolve ``(argv, env)`` that run ``command`` in a toolkit's environment.
+
+    Uses the version that serves here (pins and editable checkouts
+    resolve exactly as for ``tb serve``). A container toolkit runs in its
+    image with serve's mounts, ``HOME`` and environment; a venv toolkit
+    runs on the host with its venv first on PATH; a conda toolkit runs
+    through ``conda run``. ``command`` empty means an interactive shell.
+    """
+    from .serve.orchestrator import (
+        _resolve_state_config,
+        _strip_caller_env_activation,
+        container_launch_command,
+        discover_toolkits,
+    )
+
+    disc = next((d for d in discover_toolkits() if d.name == toolkit_name), None)
+    if disc is None:
+        raise click.ClickException(
+            f"{toolkit_name} is not installed. Run `tb install {toolkit_name}` first."
+        )
+    if disc.skip_reason:
+        raise click.ClickException(
+            f"{toolkit_name} cannot run here: {disc.skip_reason}"
+        )
+
+    env_type = disc.env_type
+    if env_type == "container":
+        # Config only decides which host paths to mount; an incomplete
+        # config must not stop someone from opening a shell to fix things.
+        state_config, _reason = _resolve_state_config(disc)
+        inner = list(command) or list(_CONTAINER_SHELL)
+        extra_env = {}
+        if os.environ.get("TERM"):
+            extra_env["TERM"] = os.environ["TERM"]
+        argv = container_launch_command(
+            disc, inner, state_config=state_config or {}, tty=tty,
+            extra_env=extra_env,
+        )
+        return argv, dict(os.environ)
+
+    env = _strip_caller_env_activation(dict(os.environ))
+    inner = list(command) or [os.environ.get("SHELL") or "/bin/sh"]
+    if env_type == "venv":
+        python_path = disc.meta.get("python_path")
+        if not python_path:
+            raise click.ClickException(
+                f"{toolkit_name} has no recorded interpreter; reinstall it."
+            )
+        venv_bin = Path(python_path).parent
+        env["PATH"] = str(venv_bin) + os.pathsep + env.get("PATH", "")
+        env["VIRTUAL_ENV"] = str(venv_bin.parent)
+        return inner, env
+    if env_type == "conda":
+        env_name = disc.meta.get("env_name")
+        if not env_name:
+            raise click.ClickException(
+                f"{toolkit_name} has no recorded conda env; reinstall it."
+            )
+        return ["conda", "run", "--no-capture-output", "-n", env_name] + inner, env
+    raise click.ClickException(
+        f"{toolkit_name} has an unsupported environment: {env_type!r}"
+    )
+
+
+def _run_in_toolkit(toolkit_name: str, command: List[str]) -> None:
+    """Replace this process with ``command`` in the toolkit's environment,
+    so the terminal, signals and exit status belong to the command."""
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    argv, env = _toolkit_command(toolkit_name, command, tty=tty)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        os.execvpe(argv[0], argv, env)
+    except FileNotFoundError:
+        raise click.ClickException(f"{argv[0]}: command not found")
+
+
+@main.command(
+    name="exec",
+    context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False},
+)
+@click.argument("toolkit_name")
+@click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
+def exec_cmd(toolkit_name, command):
+    """
+    Run a command in a toolkit's environment.
+
+    The command sees what the toolkit's tools see: for a container toolkit,
+    its image, with the project, toolkit and configured paths mounted at the
+    same paths and the same HOME; for a venv or conda toolkit, its
+    interpreter and installed programs. Use it for one-time setup a program
+    in the image needs (activating a licence, say), for debugging, or to
+    run a program the toolkit ships without installing it on the host.
+
+    \b
+    Examples:
+        tb exec mytoolkit -- python -c "import sys; print(sys.version)"
+        tb exec mytoolkit -- sometool --version
+    """
+    command = list(command)
+    # With option parsing handed to the command, Click passes the
+    # conventional ``--`` separator through; it is not part of the command.
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        raise click.UsageError(
+            "Give a command to run, or use `tb shell` for an interactive shell."
+        )
+    _run_in_toolkit(toolkit_name, command)
+
+
+@main.command(name="shell")
+@click.argument("toolkit_name")
+def shell_cmd(toolkit_name):
+    """
+    Open an interactive shell in a toolkit's environment.
+
+    The same environment as `tb exec`: a container toolkit's image with
+    serve's mounts, or a venv/conda toolkit's interpreter first on PATH.
+    Exit the shell to return.
+    """
+    _run_in_toolkit(toolkit_name, [])
 
 
 def create_tarball(source_dir: Path, output_path: Path, toolkit_name: str):
