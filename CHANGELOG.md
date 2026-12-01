@@ -37,6 +37,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **`tb exec TOOLKIT -- CMD` and `tb shell TOOLKIT`** run a command or an interactive shell in a toolkit's environment: a container toolkit's image with the same mounts, `HOME` and environment its tools get, or a venv/conda toolkit's interpreter first on PATH. The process is replaced, so the terminal, signals and exit status are the command's.
 
+- **`TOOLBASE_CONTAINER_RUNTIME=inside`** for an image that carries toolbase itself (and a harness) as well as a toolkit's environment. Nothing is pulled, mounted or wrapped: the image's interpreter runs the toolkit host directly, `/etc/toolbase/config.yaml` is read in place, and the image's environment reaches the host unstripped. Inside such an image `tb install --container` puts any toolkit in it, whether or not the toolkit declares an image; `TOOLBASE_CONTAINER_IMAGE` names the image for the install record. Never chosen automatically.
+
+### Fixed
+
+- A toolkit served in a wrapped container (podman, docker, apptainer) now receives the provenance trace switch (`TOOLBASE_TRACE_HOST`). The container sees only the variables named on its command line, and the switch was set in the spawn environment alone.
+
+---
+
+## [0.17.0] — 2026-11-16
+
+### Added
+
+- **Provenance trace, phase 1: an optional record of every tool call.** Off by default; with it off nothing changes. Turned on per project with `tb trace on` (`trace: true` in `.toolbase/serve.yaml`, read when `serve` starts), per session with `TOOLBASE_TRACE=1` (and `TOOLBASE_TRACE_DIR`), per hand-started server with `toolbase serve --trace [DIR]`, or in-process with `Orchestrator(..., trace=Trace(dir, agent=...))`.
+
+  Each session writes `<project>/.toolbase/traces/<session>/`: `agents.jsonl` (`agent_started` / `agent_ended`, with parent, model, engine and harness) and `calls.jsonl`, one `toolbase-call/1` record per call with the agent, toolkit and the version actually served, tool, sanitised arguments, outcome, a result digest, and the files named in the arguments and result with size, mtime and sha256. Records are appended and flushed one per line, safe across threads and processes, so a killed run keeps everything up to the kill. Each traced result ends with a `[toolbase call <id>]` line the agent can cite. A trace failure is logged and never affects the call.
+
+  Toolkits can see the call they are serving (`toolbase.trace.current()`, sent in the MCP request `_meta`) and record work done later on its behalf with `parent` set (`toolbase.trace.child_call`, `record_call`), for jobs that run a tool in a worker. `tb trace status`, `tb trace list` and `tb trace show <session>` inspect it, and `tb trace export` hands a trace to the separate `tooltrace` package, which writes a shareable record with an offline viewer. See `docs/TRACE.md`.
+
+---
+
 ## [0.16.0] — 2026-09-15
 
 ### Added

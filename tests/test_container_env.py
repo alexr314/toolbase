@@ -850,3 +850,22 @@ def test_inside_installs_a_toolkit_that_declares_no_image(tmp_path, isolated_hom
     assert entry.install_meta["runtime"] == "inside"
     assert entry.install_meta["image_ref"] == "ghcr.io/o/appliance:1"
     assert not (entry.path / ".venv").exists()
+
+
+def test_wrapped_container_receives_named_host_variables(tmp_path, monkeypatch):
+    """What the host must see goes on the runtime's command line: a wrapped
+    container never inherits the spawn environment."""
+    from toolbase.serve import orchestrator as orch
+    monkeypatch.setattr(orch, "CONFIG_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(orch, "LOGS_DIR", tmp_path / "logs")
+    monkeypatch.chdir(tmp_path)
+    disc = orch.ToolkitDiscovery(
+        name="demo", path=tmp_path,
+        meta={"environment": "container", "runtime": "docker",
+              "image_ref": "img@sha256:x", "container_python": "python3"},
+    )
+    argv = orch._build_host_command(
+        disc, state_config={}, container_env={"TOOLBASE_TRACE_HOST": "1"})
+    i = argv.index("img@sha256:x")
+    assert "TOOLBASE_TRACE_HOST=1" in argv[:i]
+    assert "TOOLBASE_TRACE_HOST=1" not in orch._build_host_command(disc, state_config={})
