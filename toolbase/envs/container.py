@@ -29,6 +29,12 @@ Which runtime a machine uses is chosen by ``TOOLBASE_CONTAINER_RUNTIME``, or
 else the first found on PATH in ``RUNTIME_SEARCH_ORDER``, and is recorded in
 the install metadata because what was pulled is runtime-specific.
 
+``TOOLBASE_CONTAINER_RUNTIME=inside`` says toolbase is itself running inside
+the toolkit's image (an image that carries toolbase and a harness as well as
+the toolkit's environment). Nothing is pulled, mounted or wrapped: the image's
+interpreter runs the toolkit host directly, and the image's config file is
+read in place. It is never chosen automatically.
+
 The serve wire is unchanged: the orchestrator's ``MCPClient`` spawns the
 runtime's ``run``/``exec`` command, which wraps the same
 ``python -P -m toolbase._toolkit_host ...`` argv a venv toolkit runs, and
@@ -53,6 +59,11 @@ ENV_TYPE = "container"
 OCI_RUNTIMES = ("podman", "docker")
 SIF_RUNTIMES = ("apptainer", "singularity")
 RUNTIME_SEARCH_ORDER = OCI_RUNTIMES + SIF_RUNTIMES
+# Not a program: toolbase is already inside the image. Only by request.
+INSIDE_RUNTIME = "inside"
+# An image built to run this way can name itself here (a reference or digest)
+# so installs made inside it record which image they ran in.
+IMAGE_ENV_VAR = "TOOLBASE_CONTAINER_IMAGE"
 RUNTIME_ENV_VAR = "TOOLBASE_CONTAINER_RUNTIME"
 EXTRA_BINDS_ENV_VAR = "TOOLBASE_CONTAINER_BINDS"
 
@@ -161,11 +172,14 @@ def select_runtime(
     """
     environ = os.environ if environ is None else environ
     wanted = preferred or environ.get(RUNTIME_ENV_VAR) or None
+    if wanted == INSIDE_RUNTIME:
+        return INSIDE_RUNTIME
     if wanted:
         if wanted not in RUNTIME_SEARCH_ORDER:
             raise ContainerError(
                 f"unknown container runtime {wanted!r}; expected one of "
-                f"{', '.join(RUNTIME_SEARCH_ORDER)}"
+                f"{', '.join(RUNTIME_SEARCH_ORDER)}, or {INSIDE_RUNTIME!r} "
+                "when toolbase runs inside the image"
             )
         if not which(wanted):
             raise ContainerError(
@@ -185,6 +199,11 @@ def select_runtime(
 
 def is_sif_runtime(runtime: str) -> bool:
     return runtime in SIF_RUNTIMES
+
+
+def is_inside(runtime: Optional[str]) -> bool:
+    """Toolbase runs inside the image: commands run directly, unwrapped."""
+    return runtime == INSIDE_RUNTIME
 
 
 # ── Install: pull, pin, probe ────────────────────────────────────────────
@@ -233,6 +252,12 @@ def pull(
     """
     meta: Dict[str, Any] = {"runtime": runtime, "image": spec.image,
                             "container_python": spec.python}
+    if is_inside(runtime):
+        # Already in the image: record what it says it is, fetch nothing.
+        here = (os.environ.get(IMAGE_ENV_VAR) or "").strip() or spec.image
+        meta["image_ref"] = here
+        meta["image_digest"] = here.split("@", 1)[1] if "@" in here else None
+        return meta
     if is_sif_runtime(runtime):
         sif = slot / SIF_FILENAME
         _run(runner, [runtime, "pull", "--force", str(sif), _sif_source(spec.image)],
@@ -281,7 +306,9 @@ def probe(
 ) -> ProbeResult:
     """Check the image can host a toolkit; read its Python version and the
     config it provides at ``IMAGE_CONFIG_PATH``."""
-    if is_sif_runtime(runtime):
+    if is_inside(runtime):
+        argv = [python, "-c", _PROBE]
+    elif is_sif_runtime(runtime):
         argv = [runtime, "exec", "--cleanenv", image_ref, python, "-c", _PROBE]
     else:
         argv = [runtime, "run", "--rm", image_ref, python, "-c", _PROBE]
@@ -381,6 +408,12 @@ def readiness_problem(
     runtime = meta.get("runtime")
     if not runtime:
         return "container install has no recorded runtime"
+    if is_inside(runtime):
+        python = meta.get("container_python") or "python3"
+        if not which(python):
+            return (f"installed inside its image, but {python!r} is not on "
+                    "PATH here (this install only serves inside that image)")
+        return None
     if not which(runtime):
         return f"container runtime {runtime!r} is not on PATH"
     if is_sif_runtime(runtime):
@@ -495,7 +528,12 @@ def run_argv(
     processes a toolkit starts (external programs may spawn many) when the
     session ends.
     Only ``env`` reaches the container -- the host environment does not.
+
+    Inside the image there is nothing to wrap: ``inner`` is returned as is,
+    and the caller's environment (the image's own) applies.
     """
+    if is_inside(runtime):
+        return list(inner)
     if is_sif_runtime(runtime):
         argv = [runtime, "exec", "--cleanenv", "--pwd", workdir]
         if binds:

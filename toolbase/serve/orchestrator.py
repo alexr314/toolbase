@@ -742,6 +742,11 @@ def _build_container_command(
     toolbase._toolkit_host`` a venv toolkit runs; only the launcher differs.
     """
     python = disc.meta.get("container_python") or "python3"
+    from ..envs.container import is_inside
+    if is_inside(disc.meta.get("runtime")):
+        # Toolbase is in the image already: the same argv a venv toolkit
+        # runs, with the image's interpreter (env from _build_host_env).
+        return [python] + base_args
     return container_launch_command(
         disc, [python] + base_args,
         state_config=state_config, workdir=workdir,
@@ -780,6 +785,8 @@ def container_launch_command(
         raise RuntimeError(
             f"container toolkit {disc.name!r} has no runtime/image_ref in metadata"
         )
+    if ct.is_inside(runtime):
+        return list(inner)
     workdir = Path(workdir or os.getcwd()).resolve()
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -937,7 +944,8 @@ def _staged_toolbase_path() -> Optional[Path]:
 
 
 def _build_host_env(toolkit_path: Path, toolkit_name: str,
-                    *, venv_bin: Optional[str] = None) -> Dict[str, str]:
+                    *, venv_bin: Optional[str] = None,
+                    keep_activation: bool = False) -> Dict[str, str]:
     """Compose the subprocess environment for the per-toolkit host.
 
     ``venv_bin`` (the toolkit's venv ``bin`` dir, for venv toolkits) is
@@ -953,7 +961,10 @@ def _build_host_env(toolkit_path: Path, toolkit_name: str,
 
     The caller's activated-conda/venv pollution is first stripped (see
     ``_strip_caller_env_activation``) so the toolkit's isolated env is
-    authoritative for its own bundled software.
+    authoritative for its own bundled software. ``keep_activation`` skips
+    that for a toolkit served inside its own image, where the caller's
+    environment *is* the toolkit's (the image sets it) and stripping it would
+    remove the data paths its programs need.
 
     We also pass ``TOOLBASE_HOST_LOG`` so the host can redirect its
     stderr into ``~/.toolbase/logs/<toolkit>.log``. Pre-0.4.1 the
@@ -963,7 +974,9 @@ def _build_host_env(toolkit_path: Path, toolkit_name: str,
     stderr, so the host writes directly. Same destination, simpler
     plumbing.
     """
-    env = _strip_caller_env_activation(os.environ.copy())
+    env = os.environ.copy()
+    if not keep_activation:
+        env = _strip_caller_env_activation(env)
     staged = _staged_toolbase_path()
     # Fall back to the package's real parent when staging is unavailable.
     # That re-leaks the serving env, but a leaky serve beats no serve.
@@ -1369,7 +1382,12 @@ class Orchestrator:
             python_exe = disc.meta.get("python_path")
             if python_exe:
                 venv_bin = os.path.dirname(python_exe)
-        env = _build_host_env(disc.path, disc.name, venv_bin=venv_bin)
+        from ..envs.container import is_inside
+        env = _build_host_env(
+            disc.path, disc.name, venv_bin=venv_bin,
+            keep_activation=(disc.env_type == "container"
+                             and is_inside(disc.meta.get("runtime"))),
+        )
 
         try:
             from orchestral.mcp import MCPClient

@@ -733,3 +733,120 @@ def test_image_values_are_never_mounted_from_host(tmp_path, monkeypatch):
     mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
     assert not any(m.startswith(f"{host_dir}:") for m in mounts)
     assert any(m.startswith(f"{user_dir}:") for m in mounts)
+
+
+# ── inside: toolbase running in the toolkit's own image ──────────────────
+
+
+def test_inside_runtime_is_by_request_only():
+    assert ct.select_runtime(which=_which(), environ={ct.RUNTIME_ENV_VAR: "inside"}) == "inside"
+    assert ct.select_runtime("inside", which=_which(), environ={}) == "inside"
+    with pytest.raises(ct.ContainerError):          # never found by searching
+        ct.select_runtime(which=_which(), environ={})
+
+
+def test_inside_pulls_and_wraps_nothing(tmp_path, monkeypatch):
+    runner = _Runner([])
+    spec = ct.ContainerSpec(image="ghcr.io/o/env:1")
+    monkeypatch.delenv(ct.IMAGE_ENV_VAR, raising=False)
+    meta = ct.pull("inside", spec, tmp_path, runner=runner)
+    assert runner.calls == []
+    assert meta["runtime"] == "inside" and meta["image_ref"] == "ghcr.io/o/env:1"
+    monkeypatch.setenv(ct.IMAGE_ENV_VAR, "ghcr.io/o/app@sha256:feed")
+    meta = ct.pull("inside", spec, tmp_path, runner=runner)
+    assert meta["image_ref"] == "ghcr.io/o/app@sha256:feed"
+    assert meta["image_digest"] == "sha256:feed"
+    inner = ["python3", "-m", "x"]
+    assert ct.run_argv("inside", "img", inner, binds=[ct.Bind("/a", "/a")],
+                       env={"K": "V"}, workdir="/w") == inner
+
+
+def test_inside_readiness_needs_the_image_python():
+    meta = {"runtime": "inside", "container_python": "python3", "image_ref": "x"}
+    assert ct.readiness_problem(meta, which=_which("python3")) is None
+    assert "only serves inside" in ct.readiness_problem(meta, which=_which())
+
+
+def test_inside_host_command_and_env_keep_the_image_environment(tmp_path, monkeypatch):
+    from toolbase.serve import orchestrator as orch
+    monkeypatch.setattr(orch, "CONFIG_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(orch, "LOGS_DIR", tmp_path / "logs")
+    disc = orch.ToolkitDiscovery(
+        name="demo", path=tmp_path,
+        meta={"environment": "container", "runtime": "inside",
+              "image_ref": "img", "container_python": "python3"},
+    )
+    argv = orch._build_host_command(disc, state_config={})
+    assert argv[:4] == ["python3", "-P", "-m", "toolbase._toolkit_host"]
+    # The image's own activation (data paths under its prefix) must survive.
+    monkeypatch.setenv("CONDA_PREFIX", "/opt/conda")
+    monkeypatch.setenv("PYTHIA8DATA", "/opt/conda/share/Pythia8/xmldoc")
+    assert "PYTHIA8DATA" not in orch._build_host_env(tmp_path, "demo")
+    kept = orch._build_host_env(tmp_path, "demo", keep_activation=True)
+    assert kept["PYTHIA8DATA"] == "/opt/conda/share/Pythia8/xmldoc"
+
+
+def test_inside_install_and_serve_end_to_end(tmp_path, isolated_home, monkeypatch):
+    """Install and serve with no runtime on PATH at all: the 'image' is this
+    interpreter, and its environment reaches the tool unfiltered."""
+    monkeypatch.setenv(ct.RUNTIME_ENV_VAR, "inside")
+    monkeypatch.setenv(ct.IMAGE_ENV_VAR, "ghcr.io/o/appliance:1")
+    bindir = tmp_path / "_bin"
+    bindir.mkdir()
+    shim = bindir / "python3"      # a shim, so the venv's packages stay visible
+    shim.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    src = _container_toolkit(tmp_path / "src")
+    result = _install(src)
+    assert result.exit_code == 0, result.output
+
+    from toolbase.envs import walk_cache
+    im = next(e for e in walk_cache() if e.name == "ctrdemo").install_meta
+    assert im["runtime"] == "inside" and im["image_ref"] == "ghcr.io/o/appliance:1"
+
+    from toolbase.serve import orchestrator as orch
+    monkeypatch.setattr(orch, "CONFIG_DIR", isolated_home)
+    monkeypatch.setattr(orch, "LOGS_DIR", isolated_home / "logs")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    disc = next(d for d in orch.discover_toolkits() if d.name == "ctrdemo")
+    assert disc.skip_reason is None, disc.skip_reason
+    result, err = orch.Orchestrator(bare=True)._spawn_and_connect(disc)
+    assert err is None, err
+    try:
+        tool = next(t for t in result.upstream_tools if "where" in t.lower())
+        out = json.loads(result.client.call_tool(tool, {}))
+    finally:
+        result.client.disconnect()
+    assert out["runtime"] == "inside"
+
+
+def test_inside_installs_a_toolkit_that_declares_no_image(tmp_path, isolated_home, monkeypatch):
+    """Inside an image, ``--container`` puts any toolkit in that image; outside
+    one the same toolkit is still refused."""
+    src = _container_toolkit(tmp_path / "src")
+    manifest = yaml.safe_load((src / "toolkit.yaml").read_text())
+    del manifest["environment"]
+    (src / "toolkit.yaml").write_text(yaml.safe_dump(manifest))
+    from toolbase import cli
+    refused = CliRunner().invoke(cli.main, ["install", str(src), "--container"])
+    assert refused.exit_code != 0 and "does not offer" in refused.output
+
+    monkeypatch.setenv(ct.RUNTIME_ENV_VAR, "inside")
+    monkeypatch.setenv(ct.IMAGE_ENV_VAR, "ghcr.io/o/appliance:1")
+    bindir = tmp_path / "_bin"
+    bindir.mkdir()
+    shim = bindir / "python3"
+    shim.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    result = CliRunner().invoke(cli.main, ["install", str(src), "--container"],
+                                catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    from toolbase.envs import walk_cache
+    entry = next(e for e in walk_cache() if e.name == "ctrdemo")
+    assert entry.install_meta["runtime"] == "inside"
+    assert entry.install_meta["image_ref"] == "ghcr.io/o/appliance:1"
+    assert not (entry.path / ".venv").exists()

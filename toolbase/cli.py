@@ -3212,7 +3212,11 @@ def detect_environment_type(
     if requires_container(env_config):
         return ('container', '?')
     if container:
-        if not offers_container(env_config):
+        # Inside an image (TOOLBASE_CONTAINER_RUNTIME=inside) that image is
+        # the environment on offer, whichever toolkit declared it.
+        from .envs.container import INSIDE_RUNTIME, RUNTIME_ENV_VAR
+        inside = os.environ.get(RUNTIME_ENV_VAR) == INSIDE_RUNTIME
+        if not offers_container(env_config) and not inside:
             raise click.UsageError(
                 f"{config.get('name', 'this toolkit')} does not offer a "
                 "container image (no environment.container in toolkit.yaml)."
@@ -3265,16 +3269,30 @@ def setup_container_environment(
     from .envs import container as ct
 
     try:
-        spec = ct.parse_spec(config.get('environment'))
         rt = ct.select_runtime(runtime)
+        env_block = config.get('environment')
+        if ct.is_inside(rt) and not ct.offers_container(env_block):
+            # A toolkit that declares no image, installed inside one: the
+            # image toolbase is running in is its environment.
+            spec = ct.ContainerSpec(
+                image=(os.environ.get(ct.IMAGE_ENV_VAR) or "").strip()
+                or "(the image toolbase runs in)")
+        else:
+            spec = ct.parse_spec(env_block)
     except ct.ContainerError as e:
         raise click.ClickException(str(e))
     declared_image = spec.image
     if image:
         spec = _replace(spec, image=image)
-    console.print(
-        f"[bold blue]Pulling {spec.image} with {rt}...[/bold blue]"
-    )
+    if ct.is_inside(rt):
+        console.print(
+            "[bold blue]Using the image toolbase is running in "
+            f"(declared: {spec.image})...[/bold blue]"
+        )
+    else:
+        console.print(
+            f"[bold blue]Pulling {spec.image} with {rt}...[/bold blue]"
+        )
     try:
         meta = ct.pull(rt, spec, slot)
         console.print(f"[green]✓ Image: {meta['image_ref']}[/green]")
