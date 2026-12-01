@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.18.0] — 2026-12-01
+
 ### Added
 
 - **Container environments.** A toolkit can offer an image to run in:
