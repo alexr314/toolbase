@@ -4001,18 +4001,14 @@ def _install_from_path(
             _symlink_source_into_slot(source_path, slot)
             env_source_dir = slot  # symlinks resolve to live source
         else:
-            # Non-editable path install: copy the tree so the slot is a
+            # Non-editable path install: copy the toolkit so the slot is a
             # frozen snapshot, exactly like a registry tarball extract.
-            for item in source_path.iterdir():
-                if item.name in (".venv", ".git", "__pycache__"):
-                    continue
-                dest = slot / item.name
-                if item.is_dir():
-                    shutil.copytree(item, dest, ignore=shutil.ignore_patterns(
-                        "__pycache__", "*.pyc", ".git",
-                    ))
-                else:
-                    shutil.copy2(item, dest)
+            left_out = _copy_source_into_slot(source_path, slot)
+            if left_out:
+                console.print(
+                    f"[dim]Left out {left_out} path(s) that git ignores "
+                    f"(build output, caches); `tb install -e` uses the folder as it is.[/dim]"
+                )
             env_source_dir = slot
 
         # Compute the bundles + extra pip-specs for this fresh install.
@@ -4135,6 +4131,90 @@ def _remove_slot(slot: Path) -> None:
         slot.unlink()
     elif slot.exists():
         shutil.rmtree(slot)
+
+
+# Never part of a toolkit: environments, version control and bytecode.
+_PATH_INSTALL_NEVER = frozenset({".venv", ".git", "__pycache__"})
+# Also left out where there is no git to say what belongs: the caches of
+# test and build tools.
+_PATH_INSTALL_SKIP = _PATH_INSTALL_NEVER | {
+    "node_modules", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".tox",
+}
+_PATH_INSTALL_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".git")
+
+
+def _git_source_files(source_path: Path) -> Optional[Tuple[List[str], int]]:
+    """The files of ``source_path`` that belong to its git checkout: tracked
+    ones, and untracked ones git does not ignore. With them, how many paths
+    git ignores there. ``None`` when the folder is not in a checkout, git is
+    not installed, or the list does not hold the toolkit's own
+    ``toolkit.yaml`` (a toolkit folder that an enclosing repository ignores):
+    the caller then copies the tree."""
+    def run(*args: str) -> Optional[List[str]]:
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(source_path), *args],
+                capture_output=True, timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode != 0:
+            return None
+        return [p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+
+    tracked = run("ls-files", "-z", "--cached")
+    untracked = run("ls-files", "-z", "--others", "--exclude-standard")
+    if tracked is None or untracked is None:
+        return None
+    # An untracked path that ends in "/" is another repository inside this
+    # one (a worktree or a clone someone made there): not this toolkit's.
+    files = tracked + [p for p in untracked if not p.endswith("/")]
+    if "toolkit.yaml" not in files:
+        return None
+    ignored = run("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory") or []
+    return files, len(ignored)
+
+
+def _copy_source_into_slot(source_path: Path, slot: Path) -> int:
+    """Copy a toolkit folder into its install slot for a non-editable path
+    install. Returns how many paths git ignores were left out (0 when the
+    folder is not a git checkout).
+
+    From a git checkout only the files that belong to it are copied: what a
+    release tarball would hold, plus work not yet committed. Build output,
+    caches and other tools' working folders that sit in a development
+    checkout are ignored by git and stay out of the install (they have been
+    seen to add gigabytes to each one). Elsewhere the whole folder is copied,
+    less the names in ``_PATH_INSTALL_SKIP`` at any depth."""
+    listed = _git_source_files(source_path)
+    if listed is None:
+        skip = shutil.ignore_patterns(*_PATH_INSTALL_SKIP, "*.pyc")
+        for item in source_path.iterdir():
+            if item.name in _PATH_INSTALL_SKIP:
+                continue
+            dest = slot / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest, ignore=skip)
+            else:
+                shutil.copy2(item, dest)
+        return 0
+    files, ignored = listed
+    for rel in files:
+        parts = Path(rel).parts
+        if (not parts or ".." in parts or rel.endswith(".pyc")
+                or any(part in _PATH_INSTALL_NEVER for part in parts)):
+            continue
+        src = source_path / rel
+        dest = slot / rel
+        if src.is_dir():
+            # A submodule, or a tracked link to a folder: git lists it as one path.
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src, dest, ignore=_PATH_INSTALL_IGNORE)
+        elif src.is_file():                      # not one deleted in the working tree
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    return ignored
 
 
 def _symlink_source_into_slot(source_path: Path, slot: Path) -> None:
