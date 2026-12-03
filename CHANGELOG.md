@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- `tb install <folder>` (not `-e`) from a git checkout copies only the files that belong to the checkout: the tracked ones and untracked ones git does not ignore, as a release tarball would hold plus work in progress. It copied everything in the folder but `.venv`, `.git` and `__pycache__`, so build output, caches and other repositories nested in a development checkout (an agent's worktrees, a compiled application) went into every install; one toolkit's installs had grown by 14 GB each. It says how many ignored paths it left out. A folder that is not a checkout, or whose repository ignores it, is copied whole as before, now also without `node_modules` and the test tools' caches. A toolkit that needs a file git ignores is installed with `-e`.
+
 ---
 
 ## [0.18.0] — 2026-12-01
