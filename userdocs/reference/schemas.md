@@ -70,6 +70,7 @@ config:                      # optional — values users fill in
 bundles:                     # optional — named groups
   basic: {}
   scientific:
+    description: Fits and plots.   # optional — one line on what the bundle is for
     deps: [numpy>=2.0]       # pip-installed when this bundle is selected
   symbolic:
     requires: [cas_path]     # hidden until this config key is set
