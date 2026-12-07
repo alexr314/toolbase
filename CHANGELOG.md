@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.18.1] — 2026-12-06
+
 ### Added
 - A bundle in `toolkit.yaml` may carry a `description:`, one line saying what the bundle is for. It was rejected as an unknown key. ToolBase does not act on it; it is there for whatever lists a toolkit's bundles to a person or an agent choosing among them.
 
