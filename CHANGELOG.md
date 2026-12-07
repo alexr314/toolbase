@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.18.1] — 2026-12-06
+
+### Added
+- A bundle in `toolkit.yaml` may carry a `description:`, one line saying what the bundle is for. It was rejected as an unknown key. ToolBase does not act on it; it is there for whatever lists a toolkit's bundles to a person or an agent choosing among them.
+
 ### Fixed
 - `tb install <folder>` (not `-e`) from a git checkout copies only the files that belong to the checkout: the tracked ones and untracked ones git does not ignore, as a release tarball would hold plus work in progress. It copied everything in the folder but `.venv`, `.git` and `__pycache__`, so build output, caches and other repositories nested in a development checkout (an agent's worktrees, a compiled application) went into every install; one toolkit's installs had grown by 14 GB each. It says how many ignored paths it left out. A folder that is not a checkout, or whose repository ignores it, is copied whole as before, now also without `node_modules` and the test tools' caches. A toolkit that needs a file git ignores is installed with `-e`.
 

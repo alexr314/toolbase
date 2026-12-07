@@ -486,8 +486,23 @@ class TestValidation:
         with pytest.raises(Exception, match="non-empty string"):
             ToolkitMetadata(**y)
 
+    def test_bundle_description_accepted(self):
+        """``description:`` is a one-line summary of the bundle."""
+        from toolbase.validation import ToolkitMetadata
+        y = self._base_yaml()
+        y["bundles"] = {"scientific": {"description": "Fits and plots.", "deps": ["numpy"]}}
+        assert ToolkitMetadata(**y).bundles["scientific"]["description"] == "Fits and plots."
+
+    def test_bundle_description_must_be_a_non_empty_string(self):
+        from toolbase.validation import ToolkitMetadata
+        y = self._base_yaml()
+        for bad in ("", "   ", 3, ["Fits"]):
+            y["bundles"] = {"scientific": {"description": bad}}
+            with pytest.raises(Exception, match="non-empty string"):
+                ToolkitMetadata(**y)
+
     def test_bundle_unknown_key_still_rejected(self):
-        """Sanity: keys other than 'requires'/'deps' still rejected."""
+        """Sanity: keys other than 'requires'/'deps'/'description' still rejected."""
         from toolbase.validation import ToolkitMetadata
         y = self._base_yaml()
         y["bundles"] = {"x": {"depz": ["numpy"]}}

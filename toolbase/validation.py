@@ -457,9 +457,9 @@ class ToolkitMetadata(BaseModel):
         surface before users see them):
 
         1. Each entry under ``bundles`` is a mapping (yaml shape).
-        2. The only recognized key inside a bundle entry is ``requires``;
-           unknown keys are rejected so typos like ``require:`` don't
-           silently no-op.
+        2. The recognized keys inside a bundle entry are ``requires``,
+           ``deps`` and ``description``; unknown keys are rejected so
+           typos like ``require:`` don't silently no-op.
         3. ``requires:`` is a list of strings.
         4. Every key listed under ``requires:`` is also declared in this
            toolkit's ``config:`` block. Catches typos at publish, not at
@@ -500,13 +500,23 @@ class ToolkitMetadata(BaseModel):
                     f"bundles['{bundle_name}']: must be a mapping "
                     f"(got {type(bundle_entry).__name__})"
                 )
-            unknown = set(bundle_entry.keys()) - {"requires", "deps"}
+            unknown = set(bundle_entry.keys()) - {"requires", "deps", "description"}
             if unknown:
                 raise ValueError(
                     f"bundles['{bundle_name}']: unknown key(s) "
                     f"{sorted(unknown)}. Recognized keys: 'requires', "
-                    "'deps'."
+                    "'deps', 'description'."
                 )
+            # ``description:`` — one line saying what the bundle is for,
+            # for a person or agent choosing bundles. Not used to gate
+            # anything.
+            if "description" in bundle_entry:
+                description = bundle_entry["description"]
+                if not isinstance(description, str) or not description.strip():
+                    raise ValueError(
+                        f"bundles['{bundle_name}'].description: must be a "
+                        f"non-empty string, got {description!r}"
+                    )
             requires = bundle_entry.get("requires", [])
             if not isinstance(requires, list):
                 raise ValueError(
