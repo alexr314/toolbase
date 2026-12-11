@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [0.19.1] — 2026-12-11
+
+### Fixed
+- A venv install no longer fails with `No such file or directory: '.../.venv/bin/pip'`. ToolBase ran pip through the venv's `pip` script, which some Pythons leave out of a new venv or write with an interpreter line the system cannot execute. It now runs `python -m pip` with the venv's interpreter, and if that venv has no pip, adds it with `ensurepip` first. A Python that cannot provide pip at all (`ensurepip` removed, as some distributions ship it) is named in the error, with the advice to install ToolBase under a Python that includes it.
+
+---
+
 ## [0.19.0] — 2026-12-10
 
 ### Added
