@@ -3410,18 +3410,33 @@ def setup_venv_environment(
         )
     console.print("[green]✓ Virtual environment created[/green]")
 
-    # Get pip and python paths (platform-specific)
     if sys.platform == 'win32':
-        pip_path = venv_path / 'Scripts' / 'pip.exe'
         python_path = venv_path / 'Scripts' / 'python.exe'
     else:
-        pip_path = venv_path / 'bin' / 'pip'
         python_path = venv_path / 'bin' / 'python'
+    # `python -m pip`, not the bin/pip script: the script can be absent or unexecutable (shebang).
+    pip_cmd = [str(python_path), '-m', 'pip']
+
+    # Some Pythons build venvs without pip; bootstrap it.
+    if subprocess.run(pip_cmd + ['--version'], capture_output=True).returncode != 0:
+        with console.status("[bold blue]Bootstrapping pip..."):
+            try:
+                subprocess.run(
+                    [str(python_path), '-m', 'ensurepip', '--upgrade', '--default-pip'],
+                    check=True,
+                    capture_output=True
+                )
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(
+                    f"{sys.executable} creates virtual environments without pip and "
+                    "cannot add it (ensurepip is missing or failed). Install toolbase "
+                    "under a Python that includes ensurepip, e.g. from conda or python.org."
+                ) from e
 
     # Upgrade pip first
     with console.status("[bold blue]Upgrading pip..."):
         subprocess.run(
-            [str(pip_path), 'install', '--upgrade', 'pip', '--quiet'],
+            pip_cmd + ['install', '--upgrade', 'pip', '--quiet'],
             check=True,
             capture_output=True
         )
@@ -3429,7 +3444,7 @@ def setup_venv_environment(
     # Install dependencies from requirements.txt
     if requirements_path.exists():
         _run_pip_with_progress(
-            [str(pip_path), 'install', '-r', str(requirements_path)],
+            [*pip_cmd, 'install', '-r', str(requirements_path)],
             console,
             "Installing dependencies",
         )
@@ -3440,7 +3455,7 @@ def setup_venv_environment(
     # Per-bundle deps (sit on top of the always-installed base).
     if extra_pip_specs:
         _run_pip_with_progress(
-            [str(pip_path), 'install', *extra_pip_specs],
+            [*pip_cmd, 'install', *extra_pip_specs],
             console,
             f"Installing bundle dependencies ({len(extra_pip_specs)})",
         )
@@ -3449,7 +3464,7 @@ def setup_venv_environment(
     # Install the host runtime (orchestral + a compatible mcp) into the venv.
     # See HOST_RUNTIME_REQUIREMENTS for why the mcp bound matters.
     _run_pip_with_progress(
-        [str(pip_path), 'install', *HOST_RUNTIME_REQUIREMENTS],
+        [*pip_cmd, 'install', *HOST_RUNTIME_REQUIREMENTS],
         console,
         "Installing orchestral-ai and mcp",
     )
@@ -3948,7 +3963,7 @@ def _install_from_path(
             existing_env_name = meta.get("env_name")
             if existing_python and Path(existing_python).exists():
                 pip_cmd = [
-                    str(Path(existing_python).parent / "pip"),
+                    existing_python, "-m", "pip",
                     "install", *new_specs,
                 ]
             elif existing_env_name:
