@@ -6,6 +6,12 @@ logs under ~/.toolbase/. The directories below are the canonical locations
 for those, and are created on import so the rest of the package can assume
 they exist.
 
+Set ``TOOLBASE_HOME`` to put that root somewhere else. It exists for
+machines whose home directory has a small quota and the real disk is a
+scratch or data area (HPC login nodes: the LPC, lxplus, NERSC). Toolkit
+environments live under this root and run to gigabytes, so on those
+machines a default under ``$HOME`` fills the quota on the first install.
+
     ~/.toolbase/
     ├── <toolkit_name>/token     # publish tokens (mode 0600)
     ├── toolkits/<toolkit_name>/ # installed toolkits (with .tb_meta.json)
@@ -32,7 +38,31 @@ def _api_url() -> str:
     """
     return os.environ.get("TOOLBASE_API_URL") or DEFAULT_API_URL
 
-CONFIG_DIR = Path.home() / ".toolbase"
+TOOLBASE_HOME_ENV = "TOOLBASE_HOME"
+
+
+def user_root() -> Path:
+    """Resolve the user-scope root: ``$TOOLBASE_HOME`` or ``~/.toolbase``.
+
+    Read at call time, so code that resolves a path on demand (rather than
+    through ``CONFIG_DIR``, fixed at import) sees the same environment the
+    process does. ``~`` and ``$VARS`` in the value are expanded, and a
+    relative value is made absolute: the root must not move with the cwd,
+    and ``tb connect`` writes it into harness configs that start
+    ``tb serve`` from elsewhere.
+    """
+    raw = os.environ.get(TOOLBASE_HOME_ENV, "").strip()
+    if not raw:
+        return Path.home() / ".toolbase"
+    return Path(os.path.expandvars(raw)).expanduser().absolute()
+
+
+def user_root_overridden() -> bool:
+    """Whether ``TOOLBASE_HOME`` is set (non-empty) in this process."""
+    return bool(os.environ.get(TOOLBASE_HOME_ENV, "").strip())
+
+
+CONFIG_DIR = user_root()
 TOOLKITS_DIR = CONFIG_DIR / "toolkits"
 LOGS_DIR = CONFIG_DIR / "logs"
 

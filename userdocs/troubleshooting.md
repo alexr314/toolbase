@@ -88,6 +88,13 @@ Re-run `tb connect` to fix it — toolbase is pinned by absolute path
 automatically, and `--abspath` explicitly requests the same behavior. Do the
 same after switching envs if the wired path points at the old one.
 
+## Installs fill my home directory / quota exceeded
+
+Installs live under `~/.toolbase/` by default. Set `TOOLBASE_HOME` to a
+directory with room, then re-run `tb connect`, so the harness's `tb serve`
+uses the same root. See
+[Files & layout](reference/files-and-layout.md#moving-it-toolbase_home).
+
 ## A toolkit works in my shell but fails under toolbase
 
 Usually the tool was quietly relying on your shell's environment. A toolkit

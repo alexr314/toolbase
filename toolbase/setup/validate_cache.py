@@ -146,7 +146,9 @@ def _mtime_or_none(path: Path) -> Optional[int]:
 def default_cache_path() -> Path:
     """Default cache location: ``~/.toolbase/cache/_setup_validate.json``.
 
-    Resolves at call time (not import time) so test fixtures that
-    patch HOME pick up the new path.
+    Under ``$TOOLBASE_HOME`` instead when that is set. Resolves at call
+    time (not import time) so test fixtures that patch HOME pick up the
+    new path.
     """
-    return Path.home() / ".toolbase" / "cache" / CACHE_FILE_NAME
+    from ..config import user_root
+    return user_root() / "cache" / CACHE_FILE_NAME

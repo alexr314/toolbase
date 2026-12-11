@@ -974,7 +974,8 @@ def _resolve_toolkit_dir(
 def _toolbase_dirs(toolkit_name: str) -> Tuple[Path, Path, Path]:
     """Return (data_dir, cache_dir, log_dir) for a toolkit.
 
-    Resolves at call time from ``~/.toolbase/``.
+    Resolves at call time from ``~/.toolbase/`` (``$TOOLBASE_HOME`` when
+    set).
 
     NB (0.5.0): the per-toolkit downloads cache used to live at
     ``~/.toolbase/cache/<toolkit>/`` but that path now belongs to
@@ -984,8 +985,8 @@ def _toolbase_dirs(toolkit_name: str) -> Tuple[Path, Path, Path]:
     file is fine where it is (top-of-cache underscore-prefixed names
     are filtered out by the cache walker).
     """
-    home = Path.home()
-    base = home / ".toolbase"
+    from ..config import user_root
+    base = user_root()
     data_dir = base / "data" / toolkit_name
     cache_dir = base / "downloads" / toolkit_name
     log_dir = base / "logs"

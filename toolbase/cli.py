@@ -8367,6 +8367,25 @@ def _resolve_connect_command(*, abspath: bool, portable: bool, scope: str) -> st
     return _toolbase_abspath()
 
 
+def _resolve_connect_env(*, portable: bool) -> Optional[Dict[str, str]]:
+    """Environment to write into the harness's server entry, or ``None``.
+
+    The harness starts ``tb serve`` with its own environment, not the shell
+    that ran ``connect``. When ``TOOLBASE_HOME`` moved the user root, a
+    serve that doesn't inherit it looks under ``~/.toolbase``, finds no
+    installs, and serves nothing. Writing the resolved root into the entry
+    pins serve to the root ``connect`` saw.
+
+    ``--portable`` writes no env: it makes a config to commit and share,
+    and an absolute path from this machine would be wrong on the next one.
+    Each user's harness then has to inherit ``TOOLBASE_HOME`` itself.
+    """
+    from .config import CONFIG_DIR, TOOLBASE_HOME_ENV, user_root_overridden
+    if portable or not user_root_overridden():
+        return None
+    return {TOOLBASE_HOME_ENV: str(CONFIG_DIR)}
+
+
 def _activated_toolkit_dirs(cli_loadout: Optional[str] = None) -> "dict[str, Path]":
     """``{name: slot_dir}`` for each activated, ready toolkit.
 
@@ -8768,10 +8787,11 @@ def connect(harness, user_scope, project_scope, loadout_name, remove, dry_run,
         return
 
     command = _resolve_connect_command(abspath=abspath, portable=portable, scope=scope)
+    serve_env = _resolve_connect_env(portable=portable)
     try:
         path = adapter.install(
             scope=scope, project_root=project_root, server_name="toolbase",
-            command=command, args=["serve"], dry_run=dry_run,
+            command=command, args=["serve"], env=serve_env, dry_run=dry_run,
         )
     except HarnessConfigError as e:
         console.print(f"[red]✗ {e}[/red]")
@@ -8780,13 +8800,28 @@ def connect(harness, user_scope, project_scope, loadout_name, remove, dry_run,
         console.print(f"[red]✗ {e}[/red]")
         sys.exit(2)
 
+    env_note = (
+        f" with TOOLBASE_HOME={serve_env['TOOLBASE_HOME']}" if serve_env else ""
+    )
     if dry_run:
-        console.print(f"[dim]Would write toolbase ({command} serve) to {path}.[/dim]")
+        console.print(
+            f"[dim]Would write toolbase ({command} serve){env_note} "
+            f"to {path}.[/dim]"
+        )
         return
 
     console.print(
-        f"[green]✓[/green] Wired {harness} [dim]{_display_path(path)}[/dim]"
+        f"[green]✓[/green] Wired {harness}{env_note} "
+        f"[dim]{_display_path(path)}[/dim]"
     )
+    if portable:
+        from .config import user_root_overridden
+        if user_root_overridden():
+            console.print(
+                "[yellow]⚠ TOOLBASE_HOME is set but --portable writes no "
+                "environment; the harness must inherit TOOLBASE_HOME for "
+                "`tb serve` to find your installs.[/yellow]"
+            )
 
     # --loadout: set the active loadout in the matching serve.yaml scope.
     if loadout_name is not None:
