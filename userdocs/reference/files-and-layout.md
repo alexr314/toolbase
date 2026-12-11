@@ -15,6 +15,30 @@ convenience over them.
 └── default-project/          fallback project used outside any repo
 ```
 
+### Moving it: `TOOLBASE_HOME`
+
+Set `TOOLBASE_HOME` to keep all of the above somewhere other than
+`~/.toolbase/`. Toolkit environments live under `cache/` and often reach
+several GB, so this matters wherever the home directory has a small quota
+and the disk you're meant to work on is a scratch or data area (HPC login
+nodes, for example):
+
+```bash
+export TOOLBASE_HOME=/scratch/$USER/.toolbase   # in your shell rc
+```
+
+Set it in your shell startup file so every `tb` command sees the same
+root. `tb connect` writes the value into the harness's server entry, so
+the `tb serve` your agent starts finds the same installs even if the
+harness was launched without the variable. `tb connect --portable` writes
+no environment, since the path is specific to this machine; with it, the
+harness has to inherit `TOOLBASE_HOME`.
+
+To move an existing root, move the directory and then re-run
+`tb install -e` for editable installs, whose environments record absolute
+paths. pip keeps its own download cache under `~/.cache/pip`; point
+`PIP_CACHE_DIR` at the same area if that fills your home directory too.
+
 ## Project scope: `<repo>/.toolbase/`
 
 ```

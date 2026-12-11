@@ -48,3 +48,14 @@ def _pinned_console_width(monkeypatch):
     # Rich consults LINES alongside COLUMNS; pin both so a terminal-less
     # environment can't fall back to a different size mid-suite.
     monkeypatch.setenv("LINES", "50")
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_toolbase_home(monkeypatch):
+    """Drop a developer's own ``TOOLBASE_HOME`` from every test.
+
+    Call-time resolvers read it, so a value exported in the shell that runs
+    the suite would send tests that redirect ``HOME`` to the developer's
+    real root instead. Tests of the variable set it themselves.
+    """
+    monkeypatch.delenv("TOOLBASE_HOME", raising=False)
