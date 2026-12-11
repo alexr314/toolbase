@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.19.0] — 2026-12-10
+
 ### Added
 - `TOOLBASE_HOME` sets the user-scope root, `~/.toolbase/` by default: installs, environments, config, loadouts, logs and download caches all move with it. It is for machines whose home directory has a small quota and the real disk is a scratch or data area, such as HPC login nodes, where the first install of a large toolkit filled the quota. `tb connect` writes the resolved root into the harness's server entry so the `tb serve` the agent starts finds the same installs; `--portable` writes none and warns that the harness must inherit it.
 
