@@ -288,13 +288,13 @@ def build_call_record(
 
 
 def _origin_fields(origin: Dict[str, Any]) -> Dict[str, Any]:
-    """What is kept of a caller's account of itself: short strings and a short argv, nothing else."""
+    """What is kept of a caller's account of itself: which program, where
+    it ran and its process. Never a command line, which can hold values
+    the trace removes from a call's arguments."""
     out: Dict[str, Any] = {}
     for key in ("kind", "script", "cwd"):
         if isinstance(origin.get(key), str):
             out[key] = origin[key][:1024]
-    if isinstance(origin.get("argv"), (list, tuple)):
-        out["argv"] = [str(a)[:512] for a in origin["argv"][:20]]
     if isinstance(origin.get("pid"), int) and not isinstance(origin.get("pid"), bool):
         out["pid"] = origin["pid"]
     return out
@@ -453,7 +453,7 @@ def origin(info: Optional[Dict[str, Any]]) -> Iterator[None]:
 
     A harness that lets a script call tools (``toolbase.client``) wraps the
     call in this, with what it knows of the caller: ``{"kind": "script",
-    "script", "argv", "pid", "cwd"}``. The record then carries it as
+    "script", "pid", "cwd"}``. The record then carries it as
     ``origin``; a call the agent made itself has none. ``None`` is a no-op.
     A context variable: it reaches ``asyncio.to_thread`` and code called
     from the block, not a thread started some other way."""

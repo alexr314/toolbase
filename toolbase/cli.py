@@ -9468,7 +9468,7 @@ def call_cmd(tool, arguments, list_, describe_, client_path, raw):
             raise click.UsageError(f"ARGUMENTS is not JSON: {exc}")
         if not isinstance(args, dict):
             raise click.UsageError("ARGUMENTS is a JSON object of the tool's arguments")
-        result = client.call(tool, _check=False, **args)
+        result = client.call_tool(tool, args, check=False)
     except client.NotAvailable as exc:
         raise click.ClickException(str(exc))
     except client.ToolError as exc:

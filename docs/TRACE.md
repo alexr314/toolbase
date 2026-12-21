@@ -135,6 +135,7 @@ nothing but the standard library:
 ```python
 from toolbase_client import call      # `tb call --client-path` prints the directory for PYTHONPATH
 out = call("ComputeWidth", mass=30)   # the tool's result as a dict; out.call_id, out.text, out.failed
+out = call_tool("ComputeWidth", {"mass": 30}, check=False)   # arguments as a mapping; no raise on failure
 ```
 
 `toolbase.client` re-exports the same names where toolbase is installed. A tool that fails raises
@@ -148,12 +149,15 @@ so the call is checked and traced as the agent's own.
 
 Each request carries `_meta["toolbase/origin"]`, the script's account of itself. A harness that
 accepts such calls wraps the tool call in `toolbase.trace.origin(info)`, and the call's record then
-has an `origin` key:
+has an `origin` key. It also wraps it in `toolbase.serve.outcome.capture_outcome()` and answers
+with MCP's `isError` when the call failed or never reached the toolkit (the forwarder reports those
+as text, for an agent to read), so the script, the command's exit status and the trace's `ok` agree:
 
 ```json
-"origin": {"kind": "script", "script": "/work/scripts/scan.py", "cwd": "/work",
-           "argv": ["scripts/scan.py"], "pid": 4242}
+"origin": {"kind": "script", "script": "/work/scripts/scan.py", "cwd": "/work", "pid": 4242}
 ```
+
+A command line is never kept: it can hold values the trace removes from a call's arguments.
 
 A call the agent made itself has no `origin` key, so those records are unchanged.
 

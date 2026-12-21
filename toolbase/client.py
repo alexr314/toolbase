@@ -6,7 +6,7 @@ standard library only so that a script under any Python can import it as
 PYTHONPATH). See that module for how the endpoint is found.
 """
 from ._client.toolbase_client import (  # noqa: F401
-    NotAvailable, ORIGIN_META, Result, ToolError, call, describe, tools,
+    NotAvailable, ORIGIN_META, Result, ToolError, call, call_tool, describe, tools,
 )
 
-__all__ = ["call", "tools", "describe", "Result", "ToolError", "NotAvailable", "ORIGIN_META"]
+__all__ = ["call", "call_tool", "tools", "describe", "Result", "ToolError", "NotAvailable", "ORIGIN_META"]

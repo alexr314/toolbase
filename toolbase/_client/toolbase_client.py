@@ -1,8 +1,9 @@
 """Call the tools a harness serves, from a script.
 
-    from toolbase_client import call, tools, describe
+    from toolbase_client import call, call_tool, tools, describe
 
-    out = call("ComputeDecayRate", process="h -> s s", mass=30)
+    out = call("ComputeWidth", mass=30)                 # arguments by name
+    out = call_tool("ComputeWidth", {"mass": 30})       # or as a mapping
     print(out["width"], out.call_id)
 
 An agent normally calls a tool by asking for it, and reads the result. A
@@ -28,7 +29,7 @@ import sys
 import urllib.error
 import urllib.request
 
-__all__ = ["call", "tools", "describe", "Result", "ToolError", "NotAvailable"]
+__all__ = ["call", "call_tool", "tools", "describe", "Result", "ToolError", "NotAvailable"]
 
 ORIGIN_META = "toolbase/origin"
 _CALL_LINE = re.compile(r"\n?\[toolbase call (c-[0-9A-Za-z]+)\]\s*$")
@@ -163,23 +164,37 @@ def describe(name):
 
 
 def _origin():
+    """What the script says of itself, for the trace: which program, where
+    it ran and its process. Never its arguments: a command line can carry
+    values (a key, a password) that the trace removes from a call's own
+    arguments."""
     main = sys.modules.get("__main__")
-    script = getattr(main, "__file__", None)
+    script = getattr(main, "__file__", None) or (sys.argv[0] if sys.argv and sys.argv[0] else None)
     return {"kind": "script", "script": os.path.abspath(script) if script else None,
-            "argv": [str(a) for a in sys.argv][:20], "pid": os.getpid(), "cwd": os.getcwd()}
+            "pid": os.getpid(), "cwd": os.getcwd()}
 
 
 _resolved = {}
 
 
-def call(name, _check=True, **arguments):
-    """Call a tool and return its ``Result``. ``name`` is the tool's name as
-    the agent sees it, or its short name. A tool that fails raises
-    ``ToolError``, so a loop stops at the first failure; ``_check=False``
-    returns the failed result instead."""
-    if name not in _resolved:
-        _resolved[name] = _resolve(name, tools())
-    answer = _rpc("tools/call", {"name": _resolved[name], "arguments": arguments,
+def call(tool, /, **arguments):
+    """Call a tool with its arguments by name and return its ``Result``:
+    ``call("ComputeWidth", mass=30)``. ``tool`` is the tool's name as the
+    agent sees it, or its short name; it is positional, so a tool's own
+    argument may be called ``tool`` or ``name``. A tool that fails raises
+    ``ToolError``, so a loop stops at the first failure. ``call_tool`` takes
+    the arguments as a mapping and can return a failed result instead."""
+    return call_tool(tool, arguments)
+
+
+def call_tool(tool, arguments=None, *, check=True):
+    """``call`` with the arguments as a mapping, whatever their names.
+    ``check=False`` returns a failed result (``result.failed``) instead of
+    raising ``ToolError``."""
+    arguments = dict(arguments or {})
+    if tool not in _resolved:
+        _resolved[tool] = _resolve(tool, tools())
+    answer = _rpc("tools/call", {"name": _resolved[tool], "arguments": arguments,
                                  "_meta": {ORIGIN_META: _origin()}})
     text = "\n".join(c.get("text", "") for c in answer.get("content") or []
                      if isinstance(c, dict) and c.get("type") == "text")
@@ -191,9 +206,12 @@ def call(name, _check=True, **arguments):
         value = body
     result = Result(value if isinstance(value, dict) else {"result": value})
     result.text, result.call_id = body, (found.group(1) if found else None)
-    failed = bool(answer.get("isError") or answer.get("is_error")) or body.startswith(_FAILED) or (
+    # The endpoint says whether the call failed (the judgement the trace
+    # records). A tool that answered, but with an account of its own failure
+    # ({"status": "error"}, {"ok": false}, "Error: ..."), counts too: a loop
+    # should not carry on past either.
+    result.failed = bool(answer.get("isError") or answer.get("is_error")) or body.startswith(_FAILED) or (
         isinstance(value, dict) and (value.get("status") == "error" or value.get("ok") is False))
-    result.failed = failed
-    if failed and _check:
-        raise ToolError(f"{name} failed: {body.strip()[:600]}", result)
+    if result.failed and check:
+        raise ToolError(f"{tool} failed: {body.strip()[:600]}", result)
     return result

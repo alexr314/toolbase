@@ -85,7 +85,8 @@ def test_a_script_calls_a_tool_by_its_short_name_and_reads_its_result(endpoint):
     assert out.call_id == "c-abc123" and not out.failed and "toolbase call" not in out.text
     sent = _Endpoint.seen[-1][1]["params"]
     assert sent["name"] == "kit__ComputeWidthTool" and sent["arguments"] == {"mass": 30}
-    assert sent["_meta"]["toolbase/origin"]["kind"] == "script" and sent["_meta"]["toolbase/origin"]["pid"] > 0
+    said = sent["_meta"]["toolbase/origin"]
+    assert said["kind"] == "script" and said["pid"] > 0 and set(said) == {"kind", "script", "pid", "cwd"}
     # The tools are listed once to find the name, not again for the next call.
     client.call("ComputeWidth", mass=1)
     assert [r["method"] for _, r in _Endpoint.seen].count("tools/list") == 1
@@ -99,7 +100,7 @@ def test_a_failed_tool_stops_the_script(endpoint):
     assert caught.value.result["status"] == "error" and caught.value.result.failed
     with pytest.raises(client.ToolError):
         client.call("kit__Echo", say="x", fail=True)       # the endpoint's own error flag
-    assert client.call("kit__Echo", _check=False, say="x", fail=True).failed
+    assert client.call_tool("kit__Echo", {"say": "x", "fail": True}, check=False).failed
     said = client.call("kit__Echo", say="plain words")      # not JSON: kept as text
     assert said == {"result": "plain words"} and said.text == "plain words" and said.call_id is None
     with pytest.raises(client.ToolError, match="more than one tool"):
@@ -177,8 +178,8 @@ def test_the_trace_says_which_calls_a_script_made(tmp_path):
     assert "origin" not in plain and list(plain)[-1] == "parent"
     assert current_origin() is None
     trace = Trace(tmp_path / "trace", agent="ag-1")
-    with origin({"kind": "script", "script": "/w/scan.py", "argv": ["scan.py", "x" * 2000], "pid": 12, "cwd": "/w",
-                 "anything": {"else": 1}}):
+    with origin({"kind": "script", "script": "/w/scan.py", "argv": ["scan.py", "--key", "SECRET_MARKER"], "pid": 12,
+                 "cwd": "/w", "anything": {"else": "SECRET_MARKER"}}):
         assert current_origin()["kind"] == "script"
         scripted = CallCapture(trace, toolkit="kit", tool="T", version="1", base=None)
     direct = CallCapture(trace, toolkit="kit", tool="T", version="1", base=None)
@@ -186,7 +187,84 @@ def test_the_trace_says_which_calls_a_script_made(tmp_path):
         capture.reached = True
         capture.finish({}, "fine")
     first, second = read_jsonl(trace.dir / "calls.jsonl")
-    assert first["origin"] == {"kind": "script", "script": "/w/scan.py", "cwd": "/w", "argv": ["scan.py", "x" * 512], "pid": 12}
+    assert first["origin"] == {"kind": "script", "script": "/w/scan.py", "cwd": "/w", "pid": 12}
+    assert "SECRET_MARKER" not in json.dumps(first)             # a command line is never kept
     assert "origin" not in second
     with origin(None):
         assert current_origin() is None
+
+
+def test_a_tools_own_argument_may_have_any_name(endpoint):
+    """`name`, `tool`, `check` and `_check` are arguments some tool takes: none is the client's."""
+    client.call("kit__Echo", name="example", tool="t", check="c", _check=1, say="hello")
+    assert _Endpoint.seen[-1][1]["params"]["arguments"] == {"name": "example", "tool": "t", "check": "c", "_check": 1, "say": "hello"}
+    client.call_tool("kit__Echo", {"name": "example", "arguments": [1], "check": False})
+    assert _Endpoint.seen[-1][1]["params"]["arguments"] == {"name": "example", "arguments": [1], "check": False}
+    done = CliRunner().invoke(cli, ["call", "kit__Echo", '{"name": "example", "say": "from the shell"}'])
+    assert done.exit_code == 0 and "from the shell" in done.output
+    assert _Endpoint.seen[-1][1]["params"]["arguments"]["name"] == "example"
+
+
+def test_a_value_on_the_command_line_does_not_reach_the_request(endpoint, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["tb", "call", "kit__Echo", '{"api_key": "SECRET_MARKER"}'])
+    client.call_tool("kit__Echo", {"say": "x"})
+    assert "SECRET_MARKER" not in json.dumps(_Endpoint.seen[-1][1]["params"]["_meta"])
+
+
+# ── whether a forwarded call failed, for a harness that relays a script's call ──
+
+
+def _forwarder(tmp_path, trace):
+    import runpy
+
+    helper = runpy.run_path(str(Path(__file__).with_name("test_trace.py")))
+    return helper["_orch"](tmp_path, trace, result="plain words, a real result")
+
+
+@pytest.mark.parametrize("traced", [False, True])
+def test_the_forwarder_says_whether_a_call_failed(tmp_path, traced):
+    """The forwarder answers a failure with text, for an agent to read. A harness relaying a script's call
+    needs the fact: the same one the trace records, with tracing on or off."""
+    from toolbase.serve.orchestrator import ToolkitState
+    from toolbase.serve.outcome import capture_outcome
+
+    trace = Trace(tmp_path / "trace", agent="ag-1") if traced else None
+    orch, forward, upstream = _forwarder(tmp_path, trace)
+
+    def run():
+        with capture_outcome() as outcome:
+            text = forward("Tool", {})
+        return outcome, text
+
+    def last_ok():
+        return read_jsonl(trace.calls_path)[-1]["ok"] if traced else None
+
+    outcome, text = run()                                              # a real result, which is plain text
+    assert outcome.ok is True and outcome.error is None and "plain words" in text
+    assert last_ok() in (True, None)
+
+    upstream.call_tool.side_effect = ValueError("bad input")           # the toolkit raised
+    outcome, text = run()
+    assert outcome.ok is False and "bad input" in outcome.error and "failed after" in text
+    assert last_ok() in (False, None)
+
+    upstream.call_tool.side_effect = None
+    upstream.call_tool.return_value = "Error: the tool refused"        # the tool's own failure, as text
+    outcome, text = run()
+    assert outcome.ok is False and last_ok() in (False, None)
+
+    upstream.call_tool.return_value = "fine"
+    for state in (ToolkitState.FAILED, ToolkitState.CRASHED, ToolkitState.STARTING):
+        orch._runtimes["demo"].state = state                           # never reached the toolkit
+        orch._schedule_restart = lambda rt: None
+        outcome, text = run()
+        assert outcome.ok is False and text.startswith("Tool unavailable"), state
+        assert last_ok() in (False, None)
+    orch._runtimes["demo"].state = ToolkitState.READY
+    outcome, text = run()
+    assert outcome.ok is True
+
+    assert forward("Tool", {}) is not None                             # with nobody asking, nothing changes
+    with capture_outcome() as untouched:
+        pass
+    assert untouched.ok is None

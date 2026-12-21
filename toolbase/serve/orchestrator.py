@@ -50,6 +50,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from rich.console import Console
 
+from . import outcome as _outcome
 from ..config import CONFIG_DIR, LOGS_DIR, TOOLKITS_DIR
 from ..envs.cache import LEGACY_META_FILE
 from ..envs.resolve import EDITABLE
@@ -1948,8 +1949,13 @@ class Orchestrator:
 
         def forward(upstream_name: str, kwargs: Dict[str, Any]) -> str:
             if self.trace is not None:
-                return self._traced_call(toolkit_name, upstream_name, kwargs, _forward)
-            return _forward(upstream_name, kwargs, None)
+                result = self._traced_call(toolkit_name, upstream_name, kwargs, _forward)
+            else:
+                result = _forward(upstream_name, kwargs, None)
+            # For a caller that asked (serve.outcome.capture_outcome): whether
+            # that was a result or the account of a failure.
+            _outcome.finished(result)
+            return result
 
         def _forward(upstream_name: str, kwargs: Dict[str, Any], tc) -> str:
             # ``tc`` is the trace capture (None when tracing is off).
@@ -1957,6 +1963,7 @@ class Orchestrator:
             if rt is None:
                 # Should not happen — runtime is created before any proxy
                 # tool that references it. Defensive.
+                _outcome.failed(f"{toolkit_name} runtime not registered")
                 return (
                     f"Tool unavailable: {toolkit_name} runtime not registered."
                 )
@@ -1967,6 +1974,7 @@ class Orchestrator:
             #     restart is in flight or will be scheduled by this call.
             #   - FAILED: budget exhausted; no point trying.
             if rt.state == ToolkitState.FAILED:
+                _outcome.failed(f"{toolkit_name} is marked failed for this serve session")
                 return (
                     f"Tool unavailable: subprocess crashed "
                     f"{rt.restart_attempts} times. Marked failed for this "
@@ -1975,6 +1983,7 @@ class Orchestrator:
             if rt.state in (ToolkitState.CRASHED, ToolkitState.STARTING):
                 # Make sure a restart is queued (idempotent thanks to lock).
                 self._schedule_restart(rt)
+                _outcome.failed(f"{toolkit_name} is restarting")
                 return (
                     f"Tool unavailable: restart in progress "
                     f"(attempt {rt.restart_attempts + 1} of {RESTART_BUDGET}). "
@@ -1988,6 +1997,8 @@ class Orchestrator:
                     result = rt.mcp_client.call_tool(upstream_name, kwargs)
                 else:
                     result = tc.call(rt, upstream_name, kwargs)
+                    if tc.is_error:
+                        _outcome.failed(result)
                 duration = time.monotonic() - t0
                 logger.log_tool_complete(tid, duration=duration, success=True)
                 return result
@@ -2002,6 +2013,7 @@ class Orchestrator:
                 )
                 if tc is not None:
                     tc.error = detail
+                _outcome.failed(detail)
 
                 if self._classify_call_failure(rt, e):
                     # Subprocess died. Transition to CRASHED, schedule
