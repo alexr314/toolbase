@@ -270,15 +270,34 @@ def build_call_record(
     ts_end: str,
     files: List[Dict[str, Any]],
     parent: Optional[str] = None,
+    origin: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """One ``toolbase-call/1`` record, keys in contract order."""
-    return {
+    """One ``toolbase-call/1`` record, keys in contract order. ``origin`` is
+    added only for a call that did not come from the agent itself (one a
+    script made), so every other record is as it always was."""
+    record = {
         "schema": CALL_SCHEMA,
         "id": id, "agent": agent, "ts_start": ts_start, "ts_end": ts_end,
         "toolkit": toolkit, "version": version, "tool": tool,
         "args": trace_args(args), "ok": bool(ok), "error": error,
         "result": result_digest(result), "files": files, "parent": parent,
     }
+    if origin:
+        record["origin"] = _origin_fields(origin)
+    return record
+
+
+def _origin_fields(origin: Dict[str, Any]) -> Dict[str, Any]:
+    """What is kept of a caller's account of itself: short strings and a short argv, nothing else."""
+    out: Dict[str, Any] = {}
+    for key in ("kind", "script", "cwd"):
+        if isinstance(origin.get(key), str):
+            out[key] = origin[key][:1024]
+    if isinstance(origin.get("argv"), (list, tuple)):
+        out["argv"] = [str(a)[:512] for a in origin["argv"][:20]]
+    if isinstance(origin.get("pid"), int) and not isinstance(origin.get("pid"), bool):
+        out["pid"] = origin["pid"]
+    return out
 
 
 # ── files named in args and results ────────────────────────────────────
@@ -420,6 +439,38 @@ def current() -> Optional[Dict[str, Any]]:
                 "agent": os.environ.get(ENV_AGENT), "toolkit": None,
                 "version": None, "base": None}
     return None
+
+
+# ── where a call came from, on the orchestrator side ───────────────────
+
+_ORIGIN: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = \
+    contextvars.ContextVar("toolbase_trace_origin", default=None)
+
+
+@contextlib.contextmanager
+def origin(info: Optional[Dict[str, Any]]) -> Iterator[None]:
+    """Record the calls made in the enclosed block as coming from ``info``.
+
+    A harness that lets a script call tools (``toolbase.client``) wraps the
+    call in this, with what it knows of the caller: ``{"kind": "script",
+    "script", "argv", "pid", "cwd"}``. The record then carries it as
+    ``origin``; a call the agent made itself has none. ``None`` is a no-op.
+    A context variable: it reaches ``asyncio.to_thread`` and code called
+    from the block, not a thread started some other way."""
+    if not info:
+        yield
+        return
+    token = _ORIGIN.set(dict(info))
+    try:
+        yield
+    finally:
+        _ORIGIN.reset(token)
+
+
+def current_origin() -> Optional[Dict[str, Any]]:
+    """The ``origin`` in force, or ``None``."""
+    info = _ORIGIN.get()
+    return dict(info) if info else None
 
 
 @contextlib.contextmanager
