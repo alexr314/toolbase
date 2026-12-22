@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [0.20.0] — 2026-12-22
+
+### Added
+- A script can call served tools. `toolbase_client` is a small module with no dependencies outside the standard library: `call("<Tool>", name=value, ...)` runs a tool and returns its result, `call_tool("<Tool>", {...})` takes the arguments as a mapping, and `tools()` and `describe()` list what can be called. `tb call <Tool> '<JSON arguments>'` does the same from a shell, with `--list` and `--describe`. The endpoint and its token come from the file named by `TOOLBASE_CALL_FILE`, which the harness running the agent provides; without it the client says no endpoint is available. `tb call --client-path` prints the directory to put on `PYTHONPATH`.
+- A failed call raises `ToolError` in Python and exits nonzero from `tb call`. The forwarder now reports whether a call failed, so a failure that comes back as text (a toolkit that crashed, a runtime that did not start) is not taken for a result.
+- The trace records where a call came from. A call made by a script carries `origin` with its kind, the script, its working directory and its process id, never the command line. Records of an agent's own calls are unchanged. `docs/TRACE.md` describes the field.
+
 ## [0.19.1] — 2026-12-11
 
 ### Fixed

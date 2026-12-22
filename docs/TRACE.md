@@ -126,6 +126,41 @@ Module-level `toolbase.trace.register_agent(dir, id, …)` and
 `end_agent(dir, id)` do the same without a handle. A harness may write its own
 files (`messages.jsonl`) into the same directory; toolbase ignores them.
 
+## Calls from a script
+
+A harness may let a script the agent runs call the agent's tools itself, so that a loop over many
+points is one command for the model. The script uses `tb call`, or the client module, which needs
+nothing but the standard library:
+
+```python
+from toolbase_client import call      # `tb call --client-path` prints the directory for PYTHONPATH
+out = call("ComputeWidth", mass=30)   # the tool's result as a dict; out.call_id, out.text, out.failed
+out = call_tool("ComputeWidth", {"mass": 30}, check=False)   # arguments as a mapping; no raise on failure
+```
+
+`toolbase.client` re-exports the same names where toolbase is installed. A tool that fails raises
+`ToolError`, so a loop stops at the first failure. `tb call --list` and `tb call --describe <Tool>`
+show what can be called.
+
+The client speaks MCP over HTTP to the endpoint the harness names: `TOOLBASE_CALL_FILE`, a JSON
+file `{"url", "token"}`, or `TOOLBASE_CALL_URL` and `TOOLBASE_CALL_TOKEN`. With neither set it
+raises `NotAvailable`. toolbase starts no endpoint itself; the harness that serves the agent does,
+so the call is checked and traced as the agent's own.
+
+Each request carries `_meta["toolbase/origin"]`, the script's account of itself. A harness that
+accepts such calls wraps the tool call in `toolbase.trace.origin(info)`, and the call's record then
+has an `origin` key. It also wraps it in `toolbase.serve.outcome.capture_outcome()` and answers
+with MCP's `isError` when the call failed or never reached the toolkit (the forwarder reports those
+as text, for an agent to read), so the script, the command's exit status and the trace's `ok` agree:
+
+```json
+"origin": {"kind": "script", "script": "/work/scripts/scan.py", "cwd": "/work", "pid": 4242}
+```
+
+A command line is never kept: it can hold values the trace removes from a call's arguments.
+
+A call the agent made itself has no `origin` key, so those records are unchanged.
+
 ## For toolkits: the current call and linked entries
 
 With tracing on, the orchestrator sends each call's trace context in the MCP

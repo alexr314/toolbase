@@ -47,6 +47,8 @@ from .core import (
     child_env,
     collect_files,
     current,
+    current_origin,
+    origin,
     end_agent,
     new_agent_id,
     new_call_id,
@@ -60,7 +62,7 @@ from .core import (
 __all__ = [
     "AGENTS_FILE", "CALL_SCHEMA", "CALLS_FILE", "DEFAULT_HASH_LIMIT",
     "META_KEY", "Trace", "append_jsonl", "bind", "build_call_record",
-    "child_call", "child_env", "collect_files", "current", "end_agent",
-    "new_agent_id", "new_call_id", "now_iso", "read_jsonl", "record_call",
+    "child_call", "child_env", "collect_files", "current", "current_origin", "end_agent",
+    "new_agent_id", "new_call_id", "now_iso", "origin", "read_jsonl", "record_call",
     "register_agent", "result_digest",
 ]

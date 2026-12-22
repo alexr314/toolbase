@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from .core import (
-    META_KEY, Trace, build_call_record, collect_files, new_call_id, now_iso,
+    META_KEY, Trace, build_call_record, collect_files, current_origin, new_call_id, now_iso,
 )
 
 
@@ -24,6 +24,8 @@ class CallCapture:
         self.base = base or (str(trace.base) if trace.base else None)
         self.id = new_call_id()
         self.ts_start = now_iso()
+        # Where the call came from, when not from the agent itself (trace.origin).
+        self.origin = current_origin()
         self.reached = False
         self.is_error: Optional[bool] = None
         self.error: Optional[str] = None
@@ -59,5 +61,5 @@ class CallCapture:
             id=self.id, agent=self.trace.agent, toolkit=self.toolkit,
             version=self.version, tool=self.tool, args=kwargs, ok=ok,
             error=error, result=text, ts_start=self.ts_start, ts_end=ts_end,
-            files=files, parent=None,
+            files=files, parent=None, origin=self.origin,
         ))

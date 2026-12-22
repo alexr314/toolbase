@@ -448,7 +448,7 @@ class _SectionedGroup(click.Group):
             ["search", "install", "uninstall", "use", "status", "list",
              "activate",
              "deactivate", "serve", "connect", "disconnect", "logs", "trace",
-             "exec", "shell"],
+             "call", "exec", "shell"],
         ),
         (
             "Configuration",
@@ -9411,6 +9411,75 @@ def _run_in_toolkit(toolkit_name: str, command: List[str]) -> None:
         os.execvpe(argv[0], argv, env)
     except FileNotFoundError:
         raise click.ClickException(f"{argv[0]}: command not found")
+
+
+@main.command(name="call")
+@click.argument("tool", required=False)
+@click.argument("arguments", required=False)
+@click.option("--list", "list_", is_flag=True, help="List the tools that can be called here.")
+@click.option("--describe", "describe_", is_flag=True, help="Print TOOL's description and arguments.")
+@click.option("--client-path", is_flag=True,
+              help="Print the directory to put on PYTHONPATH for `from toolbase_client import call`.")
+@click.option("--raw", is_flag=True, help="Print the result exactly as the tool gave it, with its call line.")
+def call_cmd(tool, arguments, list_, describe_, client_path, raw):
+    """
+    Call a served tool from a shell or a script.
+
+    The call goes to the harness that serves this agent's tools, so it is
+    checked, run and traced as the agent's own call would be. It works only
+    where the harness has turned it on (it sets TOOLBASE_CALL_FILE, or
+    TOOLBASE_CALL_URL and TOOLBASE_CALL_TOKEN). ARGUMENTS is a JSON object,
+    or `-` to read one from standard input. The exit status is 1 when the
+    tool fails.
+
+    From Python, `from toolbase_client import call` does the same
+    (`tb call --client-path` prints the directory holding that module).
+
+    \b
+    Examples:
+        tb call --list
+        tb call --describe ComputeDecayRate
+        tb call ComputeDecayRate '{"process": "h -> s s", "mass": 30}'
+        tb call NaturalUnitsConverter '{"query": "100 GeV to kg"}'
+    """
+    from ._client import toolbase_client as client
+
+    if client_path:
+        click.echo(str(Path(client.__file__).resolve().parent))
+        return
+    try:
+        if list_:
+            for t in client.tools():
+                first = (t["description"].strip().splitlines() or [""])[0]
+                click.echo(f"{t['name']}\t{first[:110]}")
+            return
+        if not tool:
+            raise click.UsageError("name a tool, or use --list")
+        if describe_:
+            entry = client.describe(tool)
+            click.echo(entry["name"])
+            click.echo(entry["description"].strip())
+            click.echo(json.dumps(entry["input_schema"], indent=2))
+            return
+        text = sys.stdin.read() if arguments == "-" else (arguments or "{}")
+        try:
+            args = json.loads(text)
+        except ValueError as exc:
+            raise click.UsageError(f"ARGUMENTS is not JSON: {exc}")
+        if not isinstance(args, dict):
+            raise click.UsageError("ARGUMENTS is a JSON object of the tool's arguments")
+        result = client.call_tool(tool, args, check=False)
+    except client.NotAvailable as exc:
+        raise click.ClickException(str(exc))
+    except client.ToolError as exc:
+        raise click.ClickException(str(exc))
+    click.echo(result.text.rstrip("\n"))
+    if result.call_id and raw:
+        click.echo(f"[toolbase call {result.call_id}]")
+    elif result.call_id:
+        click.echo(f"[toolbase call {result.call_id}]", err=True)
+    if result.failed:
+        sys.exit(1)
 
 
 @main.command(
