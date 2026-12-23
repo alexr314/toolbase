@@ -430,3 +430,73 @@ class TestUninstall:
         assert r.exit_code == 0, r.output
         flat = " ".join(r.output.split())
         assert "kit editable-fix1 runs in the environment of 1.0.0" in flat
+
+
+# ── a loadout's own pins choose the slot ────────────────────────────────
+
+
+class TestPinsHandedToDiscovery:
+    """A harness that resolves a loadout itself, for a project that is not
+    the current directory, hands its ``versions`` to discovery."""
+
+    def test_given_pins_choose_the_slot(self, discovered):
+        from toolbase.serve import orchestrator as orch
+        discovered([_entry("kit", "2.3.0"),
+                    _entry("kit", "editable-one", "/src/one")])
+        got = {d.name: d for d in orch.discover_toolkits(
+            pins={"kit": "editable-one"})}
+        assert got["kit"].path.name == "editable-one"
+        assert "shadow_note" not in got["kit"].meta
+
+    def test_given_pins_win_over_the_active_project(self, discovered, tmp_path):
+        from toolbase.serve import orchestrator as orch
+        add_pin(tmp_path / "manifest.yaml", "kit", "2.3.0")
+        discovered([_entry("kit", "2.3.0"), _entry("kit", "3.0.0"),
+                    _entry("kit", "editable-one", "/src/one")])
+        got = {d.name: d for d in orch.discover_toolkits(
+            pins={"kit": "editable-one"})}
+        assert got["kit"].path.name == "editable-one"
+
+    def test_a_toolkit_the_given_pins_do_not_name_keeps_its_pin(
+        self, discovered, tmp_path,
+    ):
+        from toolbase.serve import orchestrator as orch
+        add_pin(tmp_path / "manifest.yaml", "other", "1.0.0")
+        discovered([_entry("other", "1.0.0"), _entry("other", "2.0.0"),
+                    _entry("kit", "2.3.0"),
+                    _entry("kit", "editable-one", "/src/one")])
+        got = {d.name: d for d in orch.discover_toolkits(
+            pins={"kit": "editable-one"})}
+        assert got["other"].path.name == "1.0.0"
+        assert got["kit"].path.name == "editable-one"
+
+    def test_a_given_pin_to_a_missing_slot_serves_nothing(self, discovered):
+        from toolbase.serve import orchestrator as orch
+        discovered([_entry("kit", "2.3.0")])
+        got = {d.name: d for d in orch.discover_toolkits(
+            pins={"kit": "editable-gone"})}
+        assert got["kit"].skip_reason is not None
+        assert "editable-gone" in got["kit"].skip_reason
+
+    def test_the_orchestrator_passes_its_loadout_versions(self, monkeypatch):
+        from toolbase.serve import orchestrator as orch
+        from toolbase.serve.loadouts import ResolvedLoadout, ToolkitSelection
+        seen = {}
+
+        def fake_discover(toolkits_dir=None, *, pins=None):
+            seen["pins"] = pins
+            return []
+
+        monkeypatch.setattr(orch, "discover_toolkits", fake_discover)
+        loadout = ResolvedLoadout(
+            name="t", source="test",
+            toolkits={"kit": ToolkitSelection()},
+            versions={"kit": "editable-one"},
+        )
+        import io
+        from rich.console import Console
+        o = orch.Orchestrator(console=Console(file=io.StringIO()),
+                              loadout=loadout)
+        with pytest.raises(RuntimeError):
+            o.start()
+        assert seen["pins"] == {"kit": "editable-one"}

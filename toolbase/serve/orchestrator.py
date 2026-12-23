@@ -161,8 +161,19 @@ _CONTAINER_META_KEYS = (
 )
 
 
-def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscovery]:
+def discover_toolkits(
+    toolkits_dir: Optional[Path] = None,
+    *,
+    pins: Optional[Dict[str, str]] = None,
+) -> List[ToolkitDiscovery]:
     """Discover installed toolkits from the 0.5.0 cache layout.
+
+    ``pins`` are version choices the caller already holds, ``{toolkit:
+    slot}``, and they win over the active project's for the toolkits they
+    name. A caller that serves a loadout it resolved itself passes that
+    loadout's ``versions`` here; without them the slot would be chosen by
+    whatever project the current directory happens to be in, which need
+    not be the one the loadout came from.
 
     Walks ``~/.toolbase/cache/<name>/<version>/`` via
     ``toolbase.envs.walk_cache``. For each entry, selects the version
@@ -189,7 +200,9 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
     # Pins from the active project, both layers merged (local wins per
     # name). ``active_pins`` imports cli lazily to avoid a circular
     # dependency at module load, and yields {} on any read failure.
-    pin_by_name: Dict[str, str] = active_pins()
+    pin_by_name: Dict[str, str] = dict(active_pins())
+    if pins:
+        pin_by_name.update(pins)
 
     # Group cache entries by name.
     by_name: Dict[str, List] = {}
@@ -1196,7 +1209,13 @@ class Orchestrator:
         self.logger.log_event("serve_started", message="orchestrator booting")
         self._tool_report = []  # reset so a re-start() doesn't accumulate
 
-        discoveries = discover_toolkits(self.toolkits_dir)
+        # The loadout this orchestrator was given carries its own version
+        # choices; they pick the slots, wherever the process was started.
+        loadout_pins = (
+            dict(getattr(self._loadout, "versions", None) or {})
+            if self._loadout is not None else {}
+        )
+        discoveries = discover_toolkits(self.toolkits_dir, pins=loadout_pins)
         if not discoveries:
             self.console.print(
                 "[yellow]No toolkits installed.[/yellow] "
