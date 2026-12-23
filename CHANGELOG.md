@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [0.21.0] — 2026-12-23
+
+### Added
+- Several linked checkouts of one toolkit. `tb install -e <path> --as <label>` links a checkout into its own slot, `editable-<label>`, beside the plain `editable` one, so two worktrees of a toolkit, or a directory that builds a toolkit while another serves the usual checkout, no longer compete for one slot. A labelled slot follows the rules of the plain one: it never wins the unpinned fallback, `tb use <toolkit>@editable-<label>` serves it in the directory where you run it, and that pin goes to the machine-only layer. `tb list` and the serve banner name the labelled slot in their "checkout not served" note, and the trace records the served version as `<version>+editable-<label>`.
+- `tb install -e <path> --env-from <slot>` builds no environment and runs the checkout in the one an installed slot of the same toolkit already has (a version such as `1.4.0`, or `editable`). It refuses a slot that is not installed, that itself borrows, or whose environment is a container. `tb uninstall` leaves a borrowed environment in place and warns when the slot being removed is one another slot runs in.
+
+### Fixed
+- A harness that serves a loadout it resolved itself now gets the versions that loadout pins. The serve orchestrator chose each toolkit's slot from the pins of the project the current directory is in, so a loadout handed to it for another project had its `versions:` ignored, and the highest installed version served. `Orchestrator` now passes its loadout's `versions` to discovery, and `discover_toolkits(pins=...)` takes them from any caller; they win over the active project's for the toolkits they name.
+
+---
+
 ## [0.20.0] — 2026-12-22
 
 ### Added
