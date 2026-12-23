@@ -3624,6 +3624,12 @@ _EDITABLE_SYMLINK_ENTRIES = (
 # ``parse_version`` (so it sorts last in ``tb list``) and disjoint from
 # any real semver, so it can never collide with a registry version slot.
 EDITABLE_VERSION = "editable"
+# A labelled editable slot is ``editable-<label>`` (``tb install -e <path>
+# --as <label>``); these tell every editable slot from a released one.
+from .envs.resolve import (  # noqa: E402
+    editable_slot as _editable_slot,
+    is_editable as _is_editable,
+)
 
 
 def _parse_bundle_extras(arg: str) -> Tuple[str, Optional[List[str]]]:
@@ -3727,7 +3733,7 @@ def _note_if_not_the_serving_version(name: str, version: str) -> None:
         )
         if not resolution.ok or resolution.version == version:
             return
-        what = "your checkout" if version == EDITABLE_VERSION else version
+        what = "your checkout" if _is_editable(version) else version
         console.print(
             f"[yellow]Note: {resolution.version} still serves here, "
             f"not {what}.[/yellow]"
@@ -3760,15 +3766,19 @@ def _install_from_path(
     rebuild: bool = False,
     container: bool = False,
     image: Optional[str] = None,
+    label: Optional[str] = None,
+    env_from: Optional[str] = None,
 ) -> Optional[str]:
     """Install a toolkit from a local source directory.
 
     Covers two cases:
       - ``-e`` (editable): symlink the source's content into a cache slot
-        keyed ``editable``, build the venv from the source's
-        requirements, and do NOT pin into the committed manifest (the
-        path is machine-specific). Live: edits to source ``.py`` files
-        appear on the next serve.
+        keyed ``editable`` (``editable-<label>`` with ``label``), build
+        the venv from the source's requirements, and do NOT pin into the
+        committed manifest (the path is machine-specific). Live: edits to
+        source ``.py`` files appear on the next serve. With ``env_from``
+        no environment is built: the slot runs in the environment of
+        another installed slot of the same toolkit.
       - ``-g``/``-l`` from a path (non-editable): copy the source into a
         normal versioned cache slot (version read from toolkit.yaml) and
         pin per scope, same as a registry install.
@@ -3806,9 +3816,9 @@ def _install_from_path(
     from .envs import cache_dir as _envs_cache_dir
 
     if editable:
-        version = EDITABLE_VERSION
+        version = _editable_slot(label)
         console.print(
-            f"\n[bold blue]Installing {name} (editable) from "
+            f"\n[bold blue]Installing {name} ({version}) from "
             f"{source_path}[/bold blue]\n"
         )
     else:
@@ -3867,6 +3877,15 @@ def _install_from_path(
         installed_bundles as _installed_bundles,
         update_install_meta_bundles as _update_meta_bundles,
     )
+
+    # ``--env-from``: run this checkout in the environment another slot of
+    # the same toolkit already has, and build none. Resolved before the
+    # slot is touched, so a bad donor costs nothing.
+    borrowed = None
+    if env_from is not None:
+        borrowed = _borrowed_environment(name, env_from, version)
+        env_type = borrowed["env_type"]
+        python_version = borrowed["python_version"] or python_version
     additive_only = False  # set true when we want to extend an existing slot
     new_bundles_to_install: List[str] = []
     if (slot.exists() or slot.is_symlink()) and not rebuild:
@@ -4041,7 +4060,15 @@ def _install_from_path(
         env_name = None
         container_meta = None
         try:
-            if env_type == "container":
+            if borrowed is not None:
+                python_path = borrowed["python_path"]
+                env_name = borrowed["env_name"]
+                console.print(
+                    f"[bold blue]Using the environment of {name} "
+                    f"{env_from}[/bold blue] [dim](none built; a dependency "
+                    f"this checkout adds has to be installed there)[/dim]"
+                )
+            elif env_type == "container":
                 python_version, container_meta = setup_container_environment(
                     slot, config, console, image=image,
                 )
@@ -4087,6 +4114,7 @@ def _install_from_path(
                 if requested_bundles is not None else None
             ),
             container_meta=container_meta,
+            env_from=env_from,
         )
         # Meta is committed; the slot is now a valid install.
         install_succeeded = True
@@ -4100,15 +4128,13 @@ def _install_from_path(
 
     console.print(
         f"\n[bold green]✓ Successfully installed {name} "
-        f"{'(editable)' if editable else 'v' + version}[/bold green]\n"
+        f"{'(' + version + ')' if editable else 'v' + version}[/bold green]\n"
     )
     _warn_install_name_collisions(name)
     # Editable included: a linked checkout that loses to a numbered slot
     # is exactly the "my edits do nothing" case, and this is the earliest
     # possible place to say so.
-    _note_if_not_the_serving_version(
-        name, EDITABLE_VERSION if editable else version,
-    )
+    _note_if_not_the_serving_version(name, version)
     if editable:
         console.print(f"Source: [cyan]{source_path}[/cyan] (live link)")
         console.print(
@@ -4116,7 +4142,9 @@ def _install_from_path(
             "serve`. If you change dependencies, re-run "
             "`toolbase install -e .` to rebuild the env.[/dim]"
         )
-    if env_type == "venv":
+    if borrowed is not None:
+        console.print(f"Environment: that of {name} {env_from} (shared)")
+    elif env_type == "venv":
         console.print(f"Environment: venv (Python {python_version})")
     elif env_type == "conda":
         console.print(
@@ -4261,6 +4289,50 @@ def _symlink_source_into_slot(source_path: Path, slot: Path) -> None:
                 shutil.copy2(src, link)
 
 
+def _borrowed_environment(name: str, donor: str, version: str) -> dict:
+    """The environment of ``name``'s slot ``donor``, for a slot that runs in
+    it and builds none (``tb install -e <path> --env-from <slot>``).
+
+    Returns ``{"env_type", "python_version", "python_path", "env_name"}``.
+    Refuses a donor that is not installed, that is the slot being
+    installed, that itself borrows, or whose environment is a container
+    or cannot be found.
+    """
+    from .envs import cache_dir as _cache_dir, list_versions as _list_versions
+    from .envs.cache import read_install_meta as _read_meta
+
+    if donor == version:
+        raise click.UsageError(
+            f"--env-from {donor}: a slot cannot take its environment from itself."
+        )
+    installed = _list_versions(name)
+    if donor not in installed:
+        have = ", ".join(installed) if installed else "none"
+        raise click.UsageError(
+            f"--env-from {donor}: {name} {donor} is not installed "
+            f"(installed: {have})."
+        )
+    meta = _read_meta(_cache_dir(name, donor)) or {}
+    if meta.get("env_from"):
+        raise click.UsageError(
+            f"--env-from {donor}: that slot itself runs in the environment "
+            f"of {meta['env_from']}. Name {meta['env_from']} instead."
+        )
+    method = meta.get("install_method") or meta.get("environment")
+    python_path = meta.get("python_path")
+    env_name = meta.get("env_name")
+    if method == "venv" and python_path and Path(python_path).exists():
+        return {"env_type": "venv", "python_version": meta.get("python_version"),
+                "python_path": python_path, "env_name": None}
+    if method == "conda" and env_name:
+        return {"env_type": "conda", "python_version": meta.get("python_version"),
+                "python_path": None, "env_name": env_name}
+    raise click.UsageError(
+        f"--env-from {donor}: no venv or conda environment found for "
+        f"{name} {donor} (its environment is {method or 'unknown'})."
+    )
+
+
 def _write_path_install_meta(
     slot: Path,
     *,
@@ -4275,8 +4347,12 @@ def _write_path_install_meta(
     source_path: Optional[Path],
     bundles: Optional[List[str]] = None,
     container_meta: Optional[dict] = None,
+    env_from: Optional[str] = None,
 ) -> None:
     """Write .tb_meta.json + .install_meta.yaml for a path/editable install.
+
+    ``env_from`` names the slot whose environment this one runs in; it is
+    recorded so that removing this slot leaves that environment alone.
 
     ``bundles`` (when not None) records the installed subset of the
     toolkit's declared bundles; ``None`` means "the whole toolkit was
@@ -4311,6 +4387,8 @@ def _write_path_install_meta(
     if editable:
         meta["editable"] = True
         meta["source_path"] = str(source_path)
+    if env_from:
+        meta["env_from"] = env_from
     if env_type == "venv":
         meta["python_path"] = str(python_path)
     elif env_type == "conda":
@@ -4333,6 +4411,8 @@ def _write_path_install_meta(
     if editable:
         extras["editable"] = True
         extras["source_path"] = str(source_path)
+    if env_from:
+        extras["env_from"] = env_from
     if bundles is not None:
         extras["bundles"] = sorted(set(bundles))
     _write_install_meta(
@@ -4671,6 +4751,23 @@ def _install_from_tarball(ctx, path: Path, *, version,
     ),
 )
 @click.option(
+    '--as', 'label', default=None, metavar='LABEL',
+    help=(
+        "With -e: link the checkout into its own slot, editable-LABEL, "
+        "beside any other linked checkout of the same toolkit. Serve it "
+        "where you want it with `tb use <toolkit>@editable-LABEL`."
+    ),
+)
+@click.option(
+    '--env-from', 'env_from', default=None, metavar='SLOT',
+    help=(
+        "With -e: build no environment; run the checkout in the one an "
+        "installed slot of the same toolkit already has (a version such "
+        "as 1.4.0, or editable). A dependency the checkout adds has to "
+        "be installed there."
+    ),
+)
+@click.option(
     '--no-skills', 'no_skills', is_flag=True, default=False,
     help=(
         "Skip the note about skills this toolkit ships. Install never "
@@ -4726,7 +4823,7 @@ def _install_from_tarball(ctx, path: Path, *, version,
 )
 @_interactive_options
 @click.pass_context
-def install(ctx, name, version, editable, no_skills, activate_after, bundle_flags, rebuild, container, image, yes, no_, no_input):
+def install(ctx, name, version, editable, label, env_from, no_skills, activate_after, bundle_flags, rebuild, container, image, yes, no_, no_input):
     """
     Install a toolkit — from the registry or a local source directory.
 
@@ -4767,6 +4864,8 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
         toolbase install aster --version 1.2.0   # same, flag form
         toolbase install .                        # install from cwd
         toolbase install -e .                     # editable: live link to cwd
+        toolbase install -e . --as fix1           # a second checkout, its own slot
+        toolbase install -e . --as fix1 --env-from 1.4.0   # and no new environment
         toolbase install aster -a                 # install and activate here
         toolbase install aster --no-skills        # skip the skills note
         toolbase install calculator[basic,symbolic]  # only those bundles
@@ -4839,6 +4938,21 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
             "--version is meaningless with -e (editable has no registry "
             "version). Drop --version."
         )
+    if (label is not None or env_from is not None) and not editable:
+        raise click.UsageError(
+            "--as and --env-from apply to an editable install: "
+            "tb install -e <path-to-toolkit> --as <label>"
+        )
+    if label is not None:
+        try:
+            _editable_slot(label)
+        except ValueError as e:
+            raise click.UsageError(f"--as: {e}")
+    if env_from is not None and (container or image):
+        raise click.UsageError(
+            "--env-from builds no environment, so it cannot be combined "
+            "with --container or --image."
+        )
 
     # Path-source branch (covers -e always, and a plain path install).
     # Builds the cache slot from the local directory.
@@ -4852,6 +4966,8 @@ def install(ctx, name, version, editable, no_skills, activate_after, bundle_flag
             rebuild=rebuild,
             container=container,
             image=image,
+            label=label,
+            env_from=env_from,
         )
         if activate_after and installed_name:
             _post_install_activate(
@@ -5927,12 +6043,15 @@ def list_cmd(as_json, verbose, loadout_name):
         # An editable checkout that isn't serving: same condition as
         # discovery's shadow_note, so the two views agree. This is the
         # "my edits do nothing" symptom, and the fix is one command.
-        has_editable = any(e.version == EDITABLE_VERSION for e in grouped[name])
-        if (has_editable and resolution.ok
-                and resolution.version != EDITABLE_VERSION):
+        editable_slots = sorted(
+            (e.version for e in grouped[name] if _is_editable(e.version)),
+            key=lambda v: (v != EDITABLE_VERSION, v),
+        )
+        if (editable_slots and resolution.ok
+                and not _is_editable(resolution.version)):
             console.print(
                 f"    [yellow]⚠ checkout not served — "
-                f"`tb use {name}@editable`[/yellow]"
+                f"`tb use {name}@{editable_slots[0]}`[/yellow]"
             )
         if verbose:
             _list_print_tools_verbose(
@@ -6539,7 +6658,7 @@ def use_cmd(target, user_scope, project_scope, private_scope):
     # that choice would leave a teammate with a pin to a directory they
     # don't have. Route it to the private layer unless the user picked
     # user scope, which is never committed either.
-    if version == EDITABLE_VERSION and scope == SCOPE_PROJECT:
+    if _is_editable(version) and scope == SCOPE_PROJECT:
         scope = SCOPE_PRIVATE
         console.print(
             "[dim]Editable pins are machine-only — writing the "
@@ -6984,8 +7103,30 @@ def uninstall(name, yes, no_, no_input):
         meta = slot.install_meta or slot.legacy_meta
         env_type = meta.get('install_method') or meta.get('environment')
         env_name = meta.get('env_name')
-        if env_type == 'conda' and env_name:
+        if meta.get('env_from'):
+            console.print(
+                f"  Environment: [dim]that of {name} {meta['env_from']}, "
+                f"left in place[/dim]"
+            )
+        elif env_type == 'conda' and env_name:
             console.print(f"  Conda env: [dim]{env_name}[/dim]")
+
+    # A slot installed with --env-from runs in another slot's environment.
+    # Removing that one leaves it unable to start, so say which.
+    going = {t.version for t in targets}
+    for v in versions:
+        if v in going:
+            continue
+        other = _find_slot(name, v)
+        if other is None:
+            continue
+        donor = (other.install_meta or other.legacy_meta or {}).get('env_from')
+        if donor in going:
+            console.print(
+                f"  [yellow]⚠ {name} {v} runs in the environment of "
+                f"{donor} and will not start without it. Reinstall it "
+                f"afterwards, or uninstall it too.[/yellow]"
+            )
 
     # Uninstall is consequential.
     if not _confirm(
@@ -6998,6 +7139,9 @@ def uninstall(name, yes, no_, no_input):
         meta = slot.install_meta or slot.legacy_meta
         env_type = meta.get('install_method') or meta.get('environment')
         env_name = meta.get('env_name')
+        # A slot that runs in another slot's environment owns none.
+        if meta.get('env_from'):
+            env_name = None
         # Remove conda env first.
         if env_type == 'conda' and env_name:
             with console.status(f"[bold blue]Removing conda environment '{env_name}'..."):

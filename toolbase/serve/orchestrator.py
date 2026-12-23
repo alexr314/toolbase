@@ -53,7 +53,7 @@ from rich.console import Console
 from . import outcome as _outcome
 from ..config import CONFIG_DIR, LOGS_DIR, TOOLKITS_DIR
 from ..envs.cache import LEGACY_META_FILE
-from ..envs.resolve import EDITABLE
+from ..envs.resolve import EDITABLE, is_editable
 from ..logging.logger import ToolLogger, get_logger
 
 
@@ -223,15 +223,21 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
         # the one command that opts in. Carried in meta so both the serve
         # banner and `tb list` can surface it.
         shadow_note = None
-        editable_slot = next(
-            (c for c in candidates if c.version == EDITABLE), None)
-        if (editable_slot is not None and skip_extra is None
-                and chosen is not None and chosen.version != EDITABLE):
-            src = (editable_slot.install_meta or {}).get("source_path", "?")
+        editable_slots = [c for c in candidates if is_editable(c.version)]
+        if (editable_slots and skip_extra is None
+                and chosen is not None and not is_editable(chosen.version)):
+            # The plain slot first: it is the one a bare `-e` made.
+            editable_slots.sort(key=lambda c: (c.version != EDITABLE, c.version))
+            first = editable_slots[0]
+            src = (first.install_meta or {}).get("source_path", "?")
+            more = (
+                f" ({len(editable_slots) - 1} more linked)"
+                if len(editable_slots) > 1 else ""
+            )
             shadow_note = (
-                f"your editable checkout (→ {src}) is NOT what serves; "
+                f"your editable checkout (→ {src}){more} is NOT what serves; "
                 f"{chosen.version} is ({resolution.describe()}) — "
-                f"`tb use {name}@editable` to serve the checkout"
+                f"`tb use {name}@{first.version}` to serve the checkout"
             )
 
         # Build the legacy-shaped meta dict that the rest of the
@@ -1081,11 +1087,12 @@ def _prune_per_toolkit_log_if_oversized(log_path: Path) -> None:
 
 def _served_version(disc: Optional[ToolkitDiscovery]) -> Optional[str]:
     """The toolkit version this serve is running, for the trace. An editable
-    slot reports its checkout's ``toolkit.yaml`` version as ``<v>+editable``."""
+    slot reports its checkout's ``toolkit.yaml`` version as ``<v>+editable``
+    (``<v>+editable-<label>`` for a labelled one)."""
     if disc is None:
         return None
     v = (disc.meta or {}).get("version")
-    if v and v != EDITABLE:
+    if v and not is_editable(v):
         return str(v)
     declared = None
     try:
@@ -1094,8 +1101,9 @@ def _served_version(disc: Optional[ToolkitDiscovery]) -> Optional[str]:
             declared = (yaml.safe_load(f) or {}).get("version")
     except Exception:
         declared = None
-    if v == EDITABLE:
-        return f"{declared}+editable" if declared else EDITABLE
+    if is_editable(v):
+        # ``1.4.0+editable``, or ``1.4.0+editable-<label>`` for a labelled slot.
+        return f"{declared}+{v}" if declared else str(v)
     return str(declared) if declared else None
 
 

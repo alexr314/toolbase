@@ -372,7 +372,8 @@ def _parse_versions(raw, path: Path) -> Dict[str, str]:
     """Parse a loadout's ``versions:`` block.
 
     ``{toolkit: version}``. A version is a cache-slot name — a released
-    version like ``1.4.0``, or ``editable`` for a linked checkout.
+    version like ``1.4.0``, or ``editable`` (``editable-<label>``) for a
+    linked checkout.
     """
     if raw is None:
         return {}
@@ -389,7 +390,7 @@ def _parse_versions(raw, path: Path) -> Dict[str, str]:
         if not isinstance(version, str) or not version.strip():
             raise ServeConfigError(
                 f"{path}: versions.{tk_name} must be a non-empty string "
-                f"(a version like '1.4.0', or 'editable')"
+                f"(a version like '1.4.0', 'editable' or 'editable-<label>')"
             )
         out[tk_name] = version.strip()
     return out
