@@ -127,6 +127,53 @@ editable checkout you just linked.
 the serve startup banner repeats it. For the authoring loop, see
 [Authoring → Validate & publish](../authoring/publish.md).
 
+### Several checkouts of one toolkit
+
+One `editable` slot is enough for one working copy. It is not enough for
+two git worktrees of the same toolkit, or for a directory that builds a
+toolkit while another keeps serving the checkout you normally use.
+`--as <label>` links a checkout into its own slot, `editable-<label>`:
+
+```bash
+tb install -e ~/src/calculator                 # the slot `editable`
+tb install -e ~/wt/calculator-fix --as fix     # the slot `editable-fix`
+tb install -e ~/wt/calculator-new --as new     # the slot `editable-new`
+```
+
+A labelled slot follows the rules of the plain one. It never serves by
+default, and each directory picks the checkout it means:
+
+```bash
+cd ~/work/a && tb use calculator@editable-fix
+cd ~/work/b && tb use calculator@editable-new
+```
+
+Everywhere else nothing changes: a directory that pinned nothing still
+serves the newest numbered version. A label is lower-case letters,
+digits, `.`, `_` and `-`. In a loadout file the pin reads
+`versions: {calculator: editable-fix}`, and the trace records the served
+version as `1.4.0+editable-fix`.
+
+Each linked checkout builds its own environment. When the checkouts need
+the same dependencies as a version you already have, skip the build with
+`--env-from`, which runs the checkout in that slot's environment:
+
+```bash
+tb install -e ~/wt/calculator-fix --as fix --env-from 1.4.0
+```
+
+Nothing is installed for it, so a dependency the checkout adds has to be
+installed in the environment it borrows. `tb uninstall` leaves a borrowed
+environment in place, and warns when you remove a slot that another one
+runs in.
+
+This is the setup for agents that work on a toolkit. A session whose
+directory pins `editable-<label>` is served the working copy, so an agent
+started after an edit calls the edited tool and sees what a user of the
+toolkit would see: its description, its arguments and its reply. The
+source is read when a session's servers start, so an agent that is
+already running keeps the code it started with.
+
 ## Next
 
 - [Projects & teams](projects-and-teams.md): version pinning across a team

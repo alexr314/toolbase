@@ -215,7 +215,7 @@ Full reference with all flags: <https://toolbase-ai.com/docs/reference/commands>
 
 | Command | Purpose |
 |---|---|
-| `tb install NAME` | Install a toolkit (`-a` to also activate, `-e <path>` for editable, `NAME[a,b]` for selected bundles) |
+| `tb install NAME` | Install a toolkit (`-a` to also activate, `-e <path>` for editable, `-e <path> --as <label>` for a further checkout in its own slot, `NAME[a,b]` for selected bundles) |
 | `tb uninstall NAME` | Remove a toolkit |
 | `tb list` | Installed toolkits (`-v` for a per-tool view) |
 | `tb activate ITEM` | Expose a toolkit / `toolkit/bundle` / `toolkit__tool` / `toolkit__skill` (project-local; `-u` for user-wide) |

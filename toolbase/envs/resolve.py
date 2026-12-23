@@ -36,10 +36,19 @@ selects it exactly where you say, and nowhere else.
 It also keeps one rule whole. ``tb install`` never changes what serves —
 that is what makes ``tb install foo@1.2.0`` leave 1.4.0 serving — and
 ``-e`` is an install like any other.
+
+One checkout per toolkit is not always enough: two worktrees of the same
+toolkit, or a session that builds a toolkit while another directory keeps
+serving the checkout you normally use. ``tb install -e <path> --as <label>``
+links a checkout into its own slot, ``editable-<label>``, beside the plain
+``editable`` one. A labelled slot follows every rule above — it never wins
+the fallback, and it serves only where a pin names it — so each project
+picks the checkout it means with ``tb use <name>@editable-<label>``.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
@@ -50,6 +59,50 @@ from ..versioning import parse_version
 # The cache-slot name for an editable install (a symlink to a source
 # checkout). Kept in sync with ``cli.EDITABLE_VERSION``.
 EDITABLE = "editable"
+
+# A labelled editable slot is ``editable-<label>``. The label is part of a
+# directory name and of a pin, so it is kept to one plain token.
+_EDITABLE_PREFIX = EDITABLE + "-"
+_LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._]*(?:-[a-z0-9._]+)*$")
+_LABEL_MAX = 48
+
+
+def editable_slot(label: Optional[str] = None) -> str:
+    """The cache-slot name of an editable install: ``editable``, or
+    ``editable-<label>`` for a labelled one.
+
+    Raises ``ValueError`` for a label that is not lower-case letters,
+    digits, ``.``, ``_`` and single ``-`` between them, starting with a
+    letter or digit, at most 48 characters.
+    """
+    if label is None:
+        return EDITABLE
+    if (not isinstance(label, str) or len(label) > _LABEL_MAX
+            or not _LABEL_RE.match(label)):
+        raise ValueError(
+            f"not a usable label: {label!r} (lower-case letters, digits, "
+            f"'.', '_' and '-', starting with a letter or digit, at most "
+            f"{_LABEL_MAX} characters)"
+        )
+    return _EDITABLE_PREFIX + label
+
+
+def is_editable(version: Optional[str]) -> bool:
+    """Whether a cache-slot name is an editable slot, plain or labelled."""
+    if not isinstance(version, str):
+        return False
+    if version == EDITABLE:
+        return True
+    return (version.startswith(_EDITABLE_PREFIX)
+            and bool(_LABEL_RE.match(version[len(_EDITABLE_PREFIX):])))
+
+
+def editable_label(version: Optional[str]) -> Optional[str]:
+    """The label of a labelled editable slot; ``None`` for the plain one
+    and for anything that is not an editable slot."""
+    if not is_editable(version) or version == EDITABLE:
+        return None
+    return version[len(_EDITABLE_PREFIX):]
 
 # Why a version was (or wasn't) chosen. Callers branch on these, so they
 # are constants rather than inline strings.

@@ -53,7 +53,7 @@ from rich.console import Console
 from . import outcome as _outcome
 from ..config import CONFIG_DIR, LOGS_DIR, TOOLKITS_DIR
 from ..envs.cache import LEGACY_META_FILE
-from ..envs.resolve import EDITABLE
+from ..envs.resolve import EDITABLE, is_editable
 from ..logging.logger import ToolLogger, get_logger
 
 
@@ -161,8 +161,19 @@ _CONTAINER_META_KEYS = (
 )
 
 
-def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscovery]:
+def discover_toolkits(
+    toolkits_dir: Optional[Path] = None,
+    *,
+    pins: Optional[Dict[str, str]] = None,
+) -> List[ToolkitDiscovery]:
     """Discover installed toolkits from the 0.5.0 cache layout.
+
+    ``pins`` are version choices the caller already holds, ``{toolkit:
+    slot}``, and they win over the active project's for the toolkits they
+    name. A caller that serves a loadout it resolved itself passes that
+    loadout's ``versions`` here; without them the slot would be chosen by
+    whatever project the current directory happens to be in, which need
+    not be the one the loadout came from.
 
     Walks ``~/.toolbase/cache/<name>/<version>/`` via
     ``toolbase.envs.walk_cache``. For each entry, selects the version
@@ -189,7 +200,9 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
     # Pins from the active project, both layers merged (local wins per
     # name). ``active_pins`` imports cli lazily to avoid a circular
     # dependency at module load, and yields {} on any read failure.
-    pin_by_name: Dict[str, str] = active_pins()
+    pin_by_name: Dict[str, str] = dict(active_pins())
+    if pins:
+        pin_by_name.update(pins)
 
     # Group cache entries by name.
     by_name: Dict[str, List] = {}
@@ -223,15 +236,21 @@ def discover_toolkits(toolkits_dir: Optional[Path] = None) -> List[ToolkitDiscov
         # the one command that opts in. Carried in meta so both the serve
         # banner and `tb list` can surface it.
         shadow_note = None
-        editable_slot = next(
-            (c for c in candidates if c.version == EDITABLE), None)
-        if (editable_slot is not None and skip_extra is None
-                and chosen is not None and chosen.version != EDITABLE):
-            src = (editable_slot.install_meta or {}).get("source_path", "?")
+        editable_slots = [c for c in candidates if is_editable(c.version)]
+        if (editable_slots and skip_extra is None
+                and chosen is not None and not is_editable(chosen.version)):
+            # The plain slot first: it is the one a bare `-e` made.
+            editable_slots.sort(key=lambda c: (c.version != EDITABLE, c.version))
+            first = editable_slots[0]
+            src = (first.install_meta or {}).get("source_path", "?")
+            more = (
+                f" ({len(editable_slots) - 1} more linked)"
+                if len(editable_slots) > 1 else ""
+            )
             shadow_note = (
-                f"your editable checkout (→ {src}) is NOT what serves; "
+                f"your editable checkout (→ {src}){more} is NOT what serves; "
                 f"{chosen.version} is ({resolution.describe()}) — "
-                f"`tb use {name}@editable` to serve the checkout"
+                f"`tb use {name}@{first.version}` to serve the checkout"
             )
 
         # Build the legacy-shaped meta dict that the rest of the
@@ -1081,11 +1100,12 @@ def _prune_per_toolkit_log_if_oversized(log_path: Path) -> None:
 
 def _served_version(disc: Optional[ToolkitDiscovery]) -> Optional[str]:
     """The toolkit version this serve is running, for the trace. An editable
-    slot reports its checkout's ``toolkit.yaml`` version as ``<v>+editable``."""
+    slot reports its checkout's ``toolkit.yaml`` version as ``<v>+editable``
+    (``<v>+editable-<label>`` for a labelled one)."""
     if disc is None:
         return None
     v = (disc.meta or {}).get("version")
-    if v and v != EDITABLE:
+    if v and not is_editable(v):
         return str(v)
     declared = None
     try:
@@ -1094,8 +1114,9 @@ def _served_version(disc: Optional[ToolkitDiscovery]) -> Optional[str]:
             declared = (yaml.safe_load(f) or {}).get("version")
     except Exception:
         declared = None
-    if v == EDITABLE:
-        return f"{declared}+editable" if declared else EDITABLE
+    if is_editable(v):
+        # ``1.4.0+editable``, or ``1.4.0+editable-<label>`` for a labelled slot.
+        return f"{declared}+{v}" if declared else str(v)
     return str(declared) if declared else None
 
 
@@ -1188,7 +1209,13 @@ class Orchestrator:
         self.logger.log_event("serve_started", message="orchestrator booting")
         self._tool_report = []  # reset so a re-start() doesn't accumulate
 
-        discoveries = discover_toolkits(self.toolkits_dir)
+        # The loadout this orchestrator was given carries its own version
+        # choices; they pick the slots, wherever the process was started.
+        loadout_pins = (
+            dict(getattr(self._loadout, "versions", None) or {})
+            if self._loadout is not None else {}
+        )
+        discoveries = discover_toolkits(self.toolkits_dir, pins=loadout_pins)
         if not discoveries:
             self.console.print(
                 "[yellow]No toolkits installed.[/yellow] "
