@@ -6,6 +6,7 @@ the Orchestral AI framework. All tools must follow this format.
 """
 
 from orchestral import define_tool
+from orchestral.tools import ToolError
 import json
 
 
@@ -20,7 +21,7 @@ def example_tool(input_value: float, option: str = "default") -> str:
     - Clear function signature with type hints
     - Detailed docstring explaining purpose and parameters
     - Return JSON string (not dict)
-    - Include error handling
+    - Report a failure as a ToolError, never as a result that looks like one
 
     Args:
         input_value: A numeric input value to process
@@ -28,7 +29,7 @@ def example_tool(input_value: float, option: str = "default") -> str:
 
     Returns:
         JSON string with:
-        - status: "ok" or "error"
+        - status: "ok"
         - result: The processed value (input * 2)
         - message: A status message
         - input_echo: Echo of input parameters
@@ -52,11 +53,10 @@ def example_tool(input_value: float, option: str = "default") -> str:
         })
 
     except Exception as e:
-        # Always return JSON even on error
-        return json.dumps({
-            "status": "error",
-            "message": str(e)
-        })
+        # A failure is a ToolError whose text opens with "Error: ". That is
+        # what marks the call as failed, for the agent and in the record.
+        # A JSON result with "status": "error" is recorded as a success.
+        return ToolError(f"Error: {e}")
 
 
 @define_tool
@@ -73,7 +73,7 @@ def text_processor(text: str, uppercase: bool = True) -> str:
 
     Returns:
         JSON string with:
-        - status: "ok" or "error"
+        - status: "ok"
         - original: Original input text
         - processed: Processed text
         - operation: Description of what was done
@@ -94,7 +94,4 @@ def text_processor(text: str, uppercase: bool = True) -> str:
         })
 
     except Exception as e:
-        return json.dumps({
-            "status": "error",
-            "message": str(e)
-        })
+        return ToolError(f"Error: {e}")

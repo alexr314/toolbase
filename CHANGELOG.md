@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [0.21.1] — 2026-12-28
+
+### Fixed
+
+- **`tb validate` checks that a registered tool is in its file.** For a `module:` entry inside the toolkit, the file must define the `name` registered; for a `function: tools.<module>.<attribute>` entry, the attribute. A mistyped name used to pass validation and the tool was then left out, without a word, when the toolkit was served. The check reads the file's syntax tree: nothing is imported and no code of the toolkit runs, so it works where the toolkit's dependencies are not installed. A file that does not parse is an error. A module that fills its namespace at import (a star import, a module `__getattr__`) is left alone. An import that fails for another reason still shows only when the toolkit is served.
+- **The `tb init` example reports a failure as a failure.** Its tools returned `{"status": "error"}` JSON, which an agent framework and a trace record as a successful call. They now return a `ToolError` whose text opens with `Error: `. The skeleton's `requirements.txt` asks for `orchestral-ai>=1.11.0`, the first release with `ToolError`, and validation's message names the same floor.
+
+---
+
 ## [0.21.0] — 2026-12-23
 
 ### Added

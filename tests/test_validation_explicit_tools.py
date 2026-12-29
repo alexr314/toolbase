@@ -354,3 +354,77 @@ class TestValidateToolkitExplicit:
             "not a valid dotted identifier" in e
             for e in result.errors
         )
+
+
+# ---------- the registered name must be in the file ----------
+
+_YAML = """\
+name: named
+version: 0.1.0
+description: A toolkit whose tools are named in its files
+author: A Person
+tools:
+  - module: kit.tool
+    name: {name}
+"""
+
+
+def _named(tmp_path: Path, source: str, name: str = "WidthTool", init: str = "") -> object:
+    _scaffold_toolkit(tmp_path, _YAML.format(name=name), with_tools_dir=False)
+    (tmp_path / "kit").mkdir()
+    (tmp_path / "kit" / "__init__.py").write_text(init, encoding="utf-8")
+    (tmp_path / "kit" / "tool.py").write_text(source, encoding="utf-8")
+    return validate_toolkit(tmp_path)
+
+
+@pytest.mark.parametrize("source", [
+    "class WidthTool:\n    pass\n",
+    "def make():\n    return 1\nWidthTool = make()\n",
+    "from .other import WidthTool\n",
+    "from .other import Width as WidthTool\n",
+    "try:\n    from .fast import WidthTool\nexcept ImportError:\n    class WidthTool:\n        pass\n",
+])
+def test_a_name_the_file_defines_passes(tmp_path: Path, source: str) -> None:
+    assert _named(tmp_path, source).is_valid
+
+
+def test_a_name_the_file_does_not_define_is_an_error(tmp_path: Path) -> None:
+    result = _named(tmp_path, "class WidthsTool:\n    pass\n")
+    assert not result.is_valid
+    assert any("defines no 'WidthTool'" in e and "kit/tool.py" in e and "left out" in e for e in result.errors)
+
+
+def test_a_file_that_does_not_parse_is_an_error(tmp_path: Path) -> None:
+    result = _named(tmp_path, "class WidthTool(:\n    pass\n")
+    assert not result.is_valid and any("does not parse (line 1" in e for e in result.errors)
+
+
+@pytest.mark.parametrize("source", [
+    "from .everything import *\n",
+    "def __getattr__(name):\n    raise AttributeError(name)\n",
+])
+def test_a_module_that_fills_itself_at_import_is_left_alone(tmp_path: Path, source: str) -> None:
+    """Any name may be there, and finding out would mean running the toolkit's code."""
+    assert _named(tmp_path, source).is_valid
+
+
+def test_nothing_of_the_toolkit_runs(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    source = f"open({str(marker)!r}, 'w').close()\nclass WidthTool:\n    pass\n"
+    assert _named(tmp_path, source, init=source).is_valid
+    assert not marker.exists()
+
+
+def test_the_function_form_names_an_attribute_of_its_file(tmp_path: Path) -> None:
+    text = (
+        "name: named\nversion: 0.1.0\ndescription: A toolkit of functions\nauthor: A Person\n"
+        "tools:\n  - name: width\n    function: tools.widths.{attr}\n    description: The width of a thing in its units\n"
+    )
+    for attr, valid in (("width", True), ("widht", False)):
+        root = tmp_path / attr
+        root.mkdir()
+        _scaffold_toolkit(root, text.format(attr=attr))
+        (root / "tools" / "__init__.py").write_text("from .widths import width\n", encoding="utf-8")
+        (root / "tools" / "widths.py").write_text("def width():\n    return '1'\n", encoding="utf-8")
+        result = validate_toolkit(root)
+        assert result.is_valid is valid, result.errors
