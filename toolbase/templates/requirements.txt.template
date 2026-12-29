@@ -1,7 +1,7 @@
 # Python dependencies for {{name}}
 
 # REQUIRED: Orchestral AI framework for tool definitions and MCP server
-orchestral-ai>=1.0.0
+orchestral-ai>=1.11.0
 
 # Add your toolkit-specific dependencies below, one per line
 # Example packages (scientific computing shown here; use whatever your tools need):

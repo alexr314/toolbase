@@ -582,6 +582,59 @@ class ValidationResult(BaseModel):
     metadata: Optional[ToolkitMetadata] = None
 
 
+def _name_not_bound(source_file: Path, name: str) -> Optional[str]:
+    """Why ``name`` is not something ``source_file`` defines, or None.
+
+    Read from the file's syntax tree, so nothing is imported and no code
+    of the toolkit runs: the check works where the toolkit's own
+    dependencies are not installed. It answers what a file can answer by
+    itself. A module that fills its namespace at import time (a star
+    import, a module ``__getattr__``) is left alone, since any name may
+    be there; an import that fails for a missing dependency shows only
+    when the toolkit is served.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(source_file.read_text(encoding="utf-8"), filename=str(source_file))
+    except SyntaxError as exc:
+        return f"does not parse (line {exc.lineno}: {exc.msg})"
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"cannot be read ({exc})"
+    bound: set[str] = set()
+    open_ended = False
+
+    def visit(body: list) -> None:
+        nonlocal open_ended
+        for node in body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                bound.add(node.name)
+                if node.name == "__getattr__":
+                    open_ended = True
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    if alias.name == "*":
+                        open_ended = True
+                    else:
+                        bound.add((alias.asname or alias.name).split(".")[0])
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    for leaf in ast.walk(target):
+                        if isinstance(leaf, ast.Name):
+                            bound.add(leaf.id)
+            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+                for field in ("body", "orelse", "finalbody"):
+                    visit(getattr(node, field, []) or [])
+                for handler in getattr(node, "handlers", []) or []:
+                    visit(handler.body)
+
+    visit(tree.body)
+    if name in bound or open_ended:
+        return None
+    return f"defines no '{name}'"
+
+
 def validate_toolkit(toolkit_path: Path) -> ValidationResult:
     """
     Validate a toolkit's structure and configuration.
@@ -782,6 +835,16 @@ def validate_toolkit(toolkit_path: Path) -> ValidationResult:
                         f"Tool file not found for '{tool.name}': "
                         f"{function_parts[0]}/{function_parts[1]}.py"
                     )
+            nested = toolkit_path / function_parts[0] / f"{function_parts[1]}.py"
+            if module_path == nested and nested.is_file() and len(function_parts) == 3:
+                # tools.<module>.<attribute>: the attribute must be in that file.
+                problem = _name_not_bound(module_path, function_parts[2])
+                if problem:
+                    result.is_valid = False
+                    result.errors.append(
+                        f"Tool '{tool.name}': {module_path.relative_to(toolkit_path)} {problem}. "
+                        "It would be left out when the toolkit is served."
+                    )
         elif tool.module:
             # Explicit form: dotted import path. Verify the module
             # resolves to a file inside the toolkit root, OR the top-level
@@ -810,6 +873,7 @@ def validate_toolkit(toolkit_path: Path) -> ValidationResult:
                 if i == len(parts) - 1:
                     if pyfile.is_file() or (pkg / "__init__.py").is_file():
                         resolved_inside = True
+                        candidate_file = pyfile if pyfile.is_file() else pkg / "__init__.py"
                         break
                     # Last part not found → unresolved.
                     break
@@ -819,6 +883,17 @@ def validate_toolkit(toolkit_path: Path) -> ValidationResult:
                         continue
                     # No further package; can't resolve under root.
                     break
+            if resolved_inside:
+                # The file is there; the class or instance must be too. A
+                # wrong name is otherwise found only when the toolkit is
+                # served, where the tool is skipped and the rest loads.
+                problem = _name_not_bound(candidate_file, tool.name)
+                if problem:
+                    result.is_valid = False
+                    result.errors.append(
+                        f"Tool '{tool.name}': {candidate_file.relative_to(toolkit_path)} {problem}. "
+                        "It would be left out when the toolkit is served."
+                    )
             if not resolved_inside:
                 top_level = parts[0].lower()
                 # Cheap requirements.txt presence check; matches "name",
@@ -855,7 +930,7 @@ def validate_toolkit(toolkit_path: Path) -> ValidationResult:
             ):
                 result.is_valid = False
                 result.errors.append(
-                    "requirements.txt must include 'orchestral-ai>=1.10.0' "
+                    "requirements.txt must include 'orchestral-ai>=1.11.0' "
                     "(required for Orchestral tool framework; 1.10 is the "
                     "first release built on MCP SDK 2.x, which is what the "
                     "toolkit host speaks)"
